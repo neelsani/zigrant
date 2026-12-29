@@ -51,6 +51,7 @@ const state = struct {
     var r: render.Renderer = .{};
     var ui: hud.UiState = .{};
     var pass_action: sg.PassAction = .{};
+    var perf: bool = false;
     var renderer_ready = false;
     /// placeholder world for the title screen
     var title_world: game.Game = undefined;
@@ -178,6 +179,7 @@ export fn init() void {
     state.r.init(&map);
     state.renderer_ready = true;
     state.title_world = game.Game.init(0, .normal);
+    setupTitleLineup(&state.title_world);
 
     state.pass_action.colors[0] = .{
         .load_action = .CLEAR,
@@ -188,6 +190,54 @@ export fn init() void {
         state.ui.started = true;
         startSession();
         if (!state.autopilot) sapp.lockMouse(true);
+    }
+}
+
+const TITLE_X: f32 = -24;
+const TITLE_Z: f32 = -22;
+
+fn setupTitleLineup(g: *game.Game) void {
+    const loadout = [_]wpn.WeaponId{ .hornet, .warden, .longshot, .warden, .brawler };
+    g.num_agents = loadout.len;
+    for (loadout, 0..) |w, i| {
+        const a = &g.agents[i];
+        const fi: f32 = @floatFromInt(i);
+        a.alive = true;
+        a.team = if (i % 2 == 1) .defend else .attack;
+        a.pos = .{ .x = TITLE_X - 3.6 + fi * 1.7, .y = 0, .z = TITLE_Z - @abs(fi - 2) * 0.45 };
+        a.vel = .zero;
+        a.yaw = std.math.pi + (2 - fi) * 0.12;
+        a.pitch = -0.08 - 0.05 * @abs(fi - 2);
+        a.crouch = if (i == 4) 0.6 else 0;
+        a.on_ground = true;
+        if (w == .brawler) {
+            a.primary = null;
+            a.secondary = w;
+            a.slot = .secondary;
+        } else {
+            a.primary = w;
+            a.slot = .primary;
+        }
+    }
+}
+
+/// Logs average frame time every few seconds when ZIGRANT_PERF is set.
+fn perfSample(dt: f32) void {
+    const S = struct {
+        var acc: f32 = 0;
+        var n: u32 = 0;
+        var worst: f32 = 0;
+    };
+    if (!state.perf) return;
+    S.acc += dt;
+    S.n += 1;
+    S.worst = @max(S.worst, dt);
+    if (S.acc >= 5) {
+        const avg = S.acc / @as(f32, @floatFromInt(S.n));
+        std.log.info("perf: {d:.2} ms avg ({d:.0} fps), worst {d:.2} ms, {d}x{d}", .{ avg * 1000, 1 / avg, S.worst * 1000, sapp.width(), sapp.height() });
+        S.acc = 0;
+        S.n = 0;
+        S.worst = 0;
     }
 }
 
@@ -499,8 +549,10 @@ export fn frame() void {
         .ping_ms = 0,
         .status = state.status_buf[0..state.status_len],
     };
+    var world: *const game.Game = &state.title_world;
     if (have_view) {
         const g = &state.net.world;
+        world = g;
         const va = &g.agents[state.spectate];
         const w = wpn.get(va.weapon());
         if (va.scoped and va.alive) vfov = if (w.zoom_fov > 0) w.zoom_fov else vfov * 0.85;
@@ -519,19 +571,33 @@ export fn frame() void {
         hud_view.me = state.net.agent;
         hud_view.spectate = state.spectate;
         hud_view.ping_ms = state.net.rtt_ms;
-        // record all sokol-gl / debugtext geometry before the pass
-        state.r.prepare(view, dt);
-        hud.draw(g, ui, &hud_view, dt);
     } else {
-        hud.draw(&state.title_world, ui, &hud_view, dt);
+        // title backdrop: slow camera drift in front of an operator lineup
+        const t = state.time;
+        const e = Vec3{ .x = TITLE_X + @sin(t * 0.13) * 1.4, .y = 1.45 + @sin(t * 0.21) * 0.08, .z = TITLE_Z + 6.2 + @sin(t * 0.09) * 0.4 };
+        const to = (Vec3{ .x = TITLE_X - 0.9, .y = 1.15, .z = TITLE_Z }).sub(e).norm();
+        view = .{
+            .eye = e,
+            .yaw = m.yawFromDir(to),
+            .pitch = std.math.asin(to.y),
+            .fov_y = 50,
+            .aspect = aspect,
+            .viewer = null,
+            .show_viewmodel = false,
+            .bob = 0,
+            .my_team = .attack,
+            .time = state.time,
+        };
     }
-
-    sg.beginPass(.{ .action = state.pass_action, .swapchain = sglue.swapchain() });
-    if (have_view) state.r.draw(&state.net.world, view);
+    state.r.prepare(view, dt);
+    // record all sokol-gl / debugtext geometry before any pass
+    hud.draw(world, ui, &hud_view, dt);
+    state.r.render(world, view, dt);
     sgl.drawLayer(1);
     sdtx.draw();
     sg.endPass();
     sg.commit();
+    perfSample(dt);
 
     clearEdges();
     state.mouse_dx = 0;
@@ -641,6 +707,7 @@ pub fn main(init_: std.process.Init) !void {
     }
     if (getenv("ZIGRANT_AUTOSTART") != null) state.autostart = true;
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
+    if (getenv("ZIGRANT_PERF") != null) state.perf = true;
 
     sapp.run(.{
         .init_cb = init,
@@ -649,7 +716,7 @@ pub fn main(init_: std.process.Init) !void {
         .event_cb = event,
         .width = 1600,
         .height = 900,
-        .sample_count = 4,
+        .sample_count = 1,
         .high_dpi = true,
         .icon = .{ .sokol_default = true },
         .window_title = "Zigrant",

@@ -1,11 +1,19 @@
-//! 3D rendering with sokol-gfx: a static level mesh plus unit cube / sphere
-//! meshes drawn with per-draw transforms. Effects (tracers, sparks) use sokol-gl.
+//! HDR forward renderer.
+//!
+//! Frame: sun shadow map -> HDR MSAA pass (sky, level, operators, smoke,
+//! additive FX, viewmodel) -> bloom down/up chain -> filmic composite into
+//! the swapchain. The caller draws the HUD on top and ends the final pass.
 const std = @import("std");
 const sokol = @import("sokol");
 const sg = sokol.gfx;
-const sgl = sokol.gl;
+const sapp = sokol.app;
+const sglue = sokol.glue;
 const shd = @import("shader");
+const post = @import("post_shader");
 const shared = @import("shared");
+const mesh = @import("gfx/mesh.zig");
+const level = @import("gfx/level.zig");
+const models = @import("gfx/models.zig");
 const m = shared.math;
 const mapmod = shared.map;
 const game = shared.game;
@@ -14,120 +22,161 @@ const wpn = shared.weapons;
 const Vec3 = m.Vec3;
 const Vec4 = m.Vec4;
 const Mat4 = m.Mat4;
+const V = Vec3.new;
 
-const Vertex = extern struct {
-    px: f32,
-    py: f32,
-    pz: f32,
-    nx: f32,
-    ny: f32,
-    nz: f32,
-    r: f32,
-    g: f32,
-    b: f32,
-    a: f32,
-};
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
-const Mesh = struct {
+const HDR_FMT: sg.PixelFormat = .RGBA16F;
+const MSAA = 4;
+const SHADOW_SIZE = 4096;
+const BLOOM_LEVELS = 6;
+const NEAR: f32 = 0.05;
+const FAR: f32 = 450;
+const VIEWMODEL_FOV: f32 = 52;
+
+// art direction: warm late-afternoon sun, clear sky, light haze
+const SUN_DIR = V(-0.48, 0.6, 0.64);
+const SUN_COL = [3]f32{ 3.3, 2.95, 2.45 };
+const SKY_TOP = [3]f32{ 0.2, 0.4, 0.78 };
+const SKY_HORIZON = [3]f32{ 0.86, 0.84, 0.8 };
+const GROUND = [3]f32{ 0.34, 0.28, 0.22 };
+
+fn v4(c: [3]f32, w: f32) Vec4 {
+    return .{ .x = c[0], .y = c[1], .z = c[2], .w = w };
+}
+fn v4p(p: Vec3, w: f32) Vec4 {
+    return .{ .x = p.x, .y = p.y, .z = p.z, .w = w };
+}
+
+const DynBuf = struct {
     vbuf: sg.Buffer = .{},
     ibuf: sg.Buffer = .{},
     count: u32 = 0,
-};
 
-const MeshBuilder = struct {
-    verts: []Vertex,
-    idx: []u16,
-    nv: usize = 0,
-    ni: usize = 0,
-
-    fn quad(b: *MeshBuilder, p: [4]Vec3, n: Vec3, c: [4]f32) void {
-        const base: u16 = @intCast(b.nv);
-        for (p) |v| {
-            b.verts[b.nv] = .{ .px = v.x, .py = v.y, .pz = v.z, .nx = n.x, .ny = n.y, .nz = n.z, .r = c[0], .g = c[1], .b = c[2], .a = c[3] };
-            b.nv += 1;
-        }
-        const ids = [6]u16{ 0, 1, 2, 0, 2, 3 };
-        for (ids) |i| {
-            b.idx[b.ni] = base + i;
-            b.ni += 1;
-        }
-    }
-
-    /// Axis-aligned box, CCW winding seen from outside. `top`/`side` colors.
-    fn box(b: *MeshBuilder, lo: Vec3, hi: Vec3, side: [4]f32, top: [4]f32, skip_bottom: bool) void {
-        const x0 = lo.x;
-        const y0 = lo.y;
-        const z0 = lo.z;
-        const x1 = hi.x;
-        const y1 = hi.y;
-        const z1 = hi.z;
-        const V = Vec3.new;
-        // +Y
-        b.quad(.{ V(x0, y1, z1), V(x1, y1, z1), V(x1, y1, z0), V(x0, y1, z0) }, .{ .y = 1 }, top);
-        // -Y
-        if (!skip_bottom) b.quad(.{ V(x0, y0, z0), V(x1, y0, z0), V(x1, y0, z1), V(x0, y0, z1) }, .{ .y = -1 }, side);
-        // +Z
-        b.quad(.{ V(x0, y0, z1), V(x1, y0, z1), V(x1, y1, z1), V(x0, y1, z1) }, .{ .z = 1 }, side);
-        // -Z
-        b.quad(.{ V(x1, y0, z0), V(x0, y0, z0), V(x0, y1, z0), V(x1, y1, z0) }, .{ .z = -1 }, side);
-        // +X
-        b.quad(.{ V(x1, y0, z1), V(x1, y0, z0), V(x1, y1, z0), V(x1, y1, z1) }, .{ .x = 1 }, side);
-        // -X
-        b.quad(.{ V(x0, y0, z0), V(x0, y0, z1), V(x0, y1, z1), V(x0, y1, z0) }, .{ .x = -1 }, side);
-    }
-
-    fn upload(b: *MeshBuilder) Mesh {
+    fn init(max_v: usize, max_i: usize, label: [*c]const u8) DynBuf {
         return .{
-            .vbuf = sg.makeBuffer(.{ .data = sg.asRange(b.verts[0..b.nv]) }),
-            .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(b.idx[0..b.ni]) }),
-            .count = @intCast(b.ni),
+            .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = max_v * @sizeOf(mesh.Vertex), .label = label }),
+            .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true, .write_transient = true }, .size = max_i * @sizeOf(u32), .label = label }),
         };
     }
+
+    fn upload(d: *DynBuf, b: *const mesh.Builder) void {
+        d.count = @intCast(b.ni);
+        if (b.ni == 0) return;
+        sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(b.verts[0..b.nv]) }, .dst = .{ .buffer = d.vbuf }, .size = b.nv * @sizeOf(mesh.Vertex) });
+        sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(b.idx[0..b.ni]) }, .dst = .{ .buffer = d.ibuf }, .size = b.ni * @sizeOf(u32) });
+    }
+};
+
+const RenderTarget = struct {
+    w: i32 = 0,
+    h: i32 = 0,
+    msaa: sg.Image = .{},
+    depth: sg.Image = .{},
+    resolve: sg.Image = .{},
+    att_msaa: sg.View = .{},
+    att_resolve: sg.View = .{},
+    att_depth: sg.View = .{},
+    tex: sg.View = .{},
+};
+
+const BloomLevel = struct {
+    w: i32 = 0,
+    h: i32 = 0,
+    img: sg.Image = .{},
+    att: sg.View = .{},
+    tex: sg.View = .{},
 };
 
 // ---------------------------------------------------------------------------
-// Effects
+// effects
 
 const Tracer = struct { a: Vec3, b: Vec3, t: f32, player: bool };
-const Spark = struct { p: Vec3, v: Vec3, t: f32, c: [3]f32 };
-const Burst = struct { p: Vec3, t: f32, kind: enum { explosion, flash } };
+const Spark = struct { p: Vec3, v: Vec3, t: f32, life: f32, c: [3]f32 };
+const Burst = struct { p: Vec3, t: f32, life: f32, kind: enum { explosion, flash } };
+const Light = struct { p: Vec3, c: [3]f32, r: f32 };
+
+var dyn_verts: [160_000]mesh.Vertex = undefined;
+var dyn_idx: [320_000]u32 = undefined;
 
 pub const Renderer = struct {
-    pip: sg.Pipeline = .{},
+    zero_one: bool = false,
+    origin_tl: bool = false,
+
+    pip_world: sg.Pipeline = .{},
+    pip_view: sg.Pipeline = .{},
     pip_alpha: sg.Pipeline = .{},
-    pip_overlay: sg.Pipeline = .{},
-    sgl_3d: sgl.Pipeline = .{},
-    world: Mesh = .{},
-    cube: Mesh = .{},
-    sphere: Mesh = .{},
+    pip_add: sg.Pipeline = .{},
+    pip_shadow: sg.Pipeline = .{},
+    pip_sky: sg.Pipeline = .{},
+    pip_down: sg.Pipeline = .{},
+    pip_up: sg.Pipeline = .{},
+    pip_comp: sg.Pipeline = .{},
+
+    shadow_img: sg.Image = .{},
+    shadow_att: sg.View = .{},
+    shadow_tex: sg.View = .{},
+    shadow_smp: sg.Sampler = .{},
+    lin_smp: sg.Sampler = .{},
+
+    rt: RenderTarget = .{},
+    bloom: [BLOOM_LEVELS]BloomLevel = @splat(.{}),
+    render_scale: f32 = 1,
+
+    level: level.Level = undefined,
+    sphere: mesh.GpuMesh = .{},
+    dyn_agents: DynBuf = .{},
+    dyn_view: DynBuf = .{},
+    dyn_fx: DynBuf = .{},
+    anims: [game.MAX_AGENTS]models.Anim = @splat(.{}),
+    muzzles: [game.MAX_AGENTS]Vec3 = @splat(Vec3.zero),
 
     tracers: [64]Tracer = undefined,
     num_tracers: usize = 0,
-    sparks: [256]Spark = undefined,
+    sparks: [384]Spark = undefined,
     num_sparks: usize = 0,
-    bursts: [8]Burst = undefined,
+    bursts: [16]Burst = undefined,
     num_bursts: usize = 0,
+    lights: [8]Light = undefined,
+    num_lights: usize = 0,
 
+    // per-frame
     vp: Mat4 = Mat4.identity,
+    view_vp: Mat4 = Mat4.identity,
+    light_vp: Mat4 = Mat4.identity,
     cam: Vec3 = .zero,
-    fs: shd.FsParams = undefined,
+    fwd: Vec3 = .{ .z = -1 },
+    fs: shd.FsParams = std.mem.zeroes(shd.FsParams),
+    time: f32 = 0,
 
     pub fn init(r: *Renderer, map: *const mapmod.Map) void {
-        const shader = sg.makeShader(shd.worldShaderDesc(sg.queryBackend()));
-        var layout = sg.VertexLayoutState{};
-        layout.attrs[shd.ATTR_world_position].format = .FLOAT3;
-        layout.attrs[shd.ATTR_world_normal].format = .FLOAT3;
-        layout.attrs[shd.ATTR_world_color0].format = .FLOAT4;
+        const backend = sg.queryBackend();
+        r.zero_one = !(backend == .GLCORE or backend == .GLES3);
+        r.origin_tl = sg.queryFeatures().origin_top_left;
+        if (getenv("ZIGRANT_SCALE")) |s| {
+            r.render_scale = m.clamp(std.fmt.parseFloat(f32, std.mem.span(s)) catch 1, 0.25, 2);
+        }
 
-        r.pip = sg.makePipeline(.{
-            .shader = shader,
+        const world_shd = sg.makeShader(shd.worldShaderDesc(backend));
+        const layout = mesh.layout(shd.ATTR_world_position, shd.ATTR_world_normal, shd.ATTR_world_color0, shd.ATTR_world_mat0);
+        var hdr_colors: [8]sg.ColorTargetState = @splat(.{});
+        hdr_colors[0].pixel_format = HDR_FMT;
+        const hdr_depth: sg.DepthState = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = true };
+
+        r.pip_world = sg.makePipeline(.{
+            .shader = world_shd,
             .layout = layout,
-            .index_type = .UINT16,
-            .depth = .{ .compare = .LESS_EQUAL, .write_enabled = true },
+            .index_type = .UINT32,
+            .depth = hdr_depth,
+            .colors = hdr_colors,
             .cull_mode = .BACK,
             .face_winding = .CCW,
+            .sample_count = MSAA,
+            .label = "world",
         });
-        var alpha_colors: [8]sg.ColorTargetState = @splat(.{});
+        r.pip_view = r.pip_world;
+
+        var alpha_colors = hdr_colors;
         alpha_colors[0].blend = .{
             .enabled = true,
             .src_factor_rgb = .SRC_ALPHA,
@@ -136,136 +185,157 @@ pub const Renderer = struct {
             .dst_factor_alpha = .ONE_MINUS_SRC_ALPHA,
         };
         r.pip_alpha = sg.makePipeline(.{
-            .shader = shader,
+            .shader = world_shd,
             .layout = layout,
-            .index_type = .UINT16,
-            .depth = .{ .compare = .LESS_EQUAL, .write_enabled = false },
+            .index_type = .UINT32,
+            .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = false },
+            .colors = alpha_colors,
             .cull_mode = .NONE,
-            .colors = alpha_colors,
+            .sample_count = MSAA,
+            .label = "alpha",
         });
-        r.pip_overlay = sg.makePipeline(.{
-            .shader = shader,
+        var add_colors = hdr_colors;
+        add_colors[0].blend = .{
+            .enabled = true,
+            .src_factor_rgb = .SRC_ALPHA,
+            .dst_factor_rgb = .ONE,
+            .src_factor_alpha = .ZERO,
+            .dst_factor_alpha = .ONE,
+        };
+        r.pip_add = sg.makePipeline(.{
+            .shader = world_shd,
             .layout = layout,
-            .index_type = .UINT16,
-            .depth = .{ .compare = .ALWAYS, .write_enabled = false },
-            .cull_mode = .BACK,
+            .index_type = .UINT32,
+            .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = false },
+            .colors = add_colors,
+            .cull_mode = .NONE,
+            .sample_count = MSAA,
+            .label = "additive",
+        });
+
+        // shadow: depth only, front-face culling to avoid acne on lit faces
+        var shadow_layout = sg.VertexLayoutState{};
+        shadow_layout.buffers[0].stride = @sizeOf(mesh.Vertex);
+        shadow_layout.attrs[shd.ATTR_shadow_position].format = .FLOAT3;
+        r.pip_shadow = sg.makePipeline(.{
+            .shader = sg.makeShader(shd.shadowShaderDesc(backend)),
+            .layout = shadow_layout,
+            .index_type = .UINT32,
+            .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = true },
+            .colors = blk: {
+                var c: [8]sg.ColorTargetState = @splat(.{});
+                c[0].pixel_format = .NONE;
+                break :blk c;
+            },
+            .cull_mode = .FRONT,
             .face_winding = .CCW,
+            .sample_count = 1,
+            .label = "shadow",
         });
-        r.sgl_3d = sgl.makePipeline(.{
-            .depth = .{ .compare = .LESS_EQUAL, .write_enabled = false },
-            .colors = alpha_colors,
+        r.pip_sky = sg.makePipeline(.{
+            .shader = sg.makeShader(shd.skyShaderDesc(backend)),
+            .depth = .{ .pixel_format = .DEPTH, .compare = .ALWAYS, .write_enabled = false },
+            .colors = hdr_colors,
+            .sample_count = MSAA,
+            .label = "sky",
         });
 
-        r.buildWorld(map);
-        r.buildCube();
-        r.buildSphere();
+        var bloom_colors = hdr_colors;
+        const no_depth: sg.DepthState = .{ .pixel_format = .NONE };
+        r.pip_down = sg.makePipeline(.{
+            .shader = sg.makeShader(post.downShaderDesc(backend)),
+            .depth = no_depth,
+            .colors = bloom_colors,
+            .label = "bloom-down",
+        });
+        bloom_colors[0].blend = .{ .enabled = true, .src_factor_rgb = .ONE, .dst_factor_rgb = .ONE, .src_factor_alpha = .ONE, .dst_factor_alpha = .ONE };
+        r.pip_up = sg.makePipeline(.{
+            .shader = sg.makeShader(post.upShaderDesc(backend)),
+            .depth = no_depth,
+            .colors = bloom_colors,
+            .label = "bloom-up",
+        });
+        r.pip_comp = sg.makePipeline(.{
+            .shader = sg.makeShader(post.compositeShaderDesc(backend)),
+            .label = "composite",
+        });
+
+        // shadow map
+        r.shadow_img = sg.makeImage(.{
+            .usage = .{ .depth_stencil_attachment = true },
+            .width = SHADOW_SIZE,
+            .height = SHADOW_SIZE,
+            .pixel_format = .DEPTH,
+            .sample_count = 1,
+            .label = "shadow-map",
+        });
+        r.shadow_att = sg.makeView(.{ .depth_stencil_attachment = .{ .image = r.shadow_img } });
+        r.shadow_tex = sg.makeView(.{ .texture = .{ .image = r.shadow_img } });
+        r.shadow_smp = sg.makeSampler(.{
+            .min_filter = .LINEAR,
+            .mag_filter = .LINEAR,
+            .wrap_u = .CLAMP_TO_EDGE,
+            .wrap_v = .CLAMP_TO_EDGE,
+            .compare = .LESS_EQUAL,
+            .label = "shadow-cmp",
+        });
+        r.lin_smp = sg.makeSampler(.{
+            .min_filter = .LINEAR,
+            .mag_filter = .LINEAR,
+            .wrap_u = .CLAMP_TO_EDGE,
+            .wrap_v = .CLAMP_TO_EDGE,
+            .label = "linear",
+        });
+
+        r.level = level.build(map);
+        {
+            const S = struct {
+                var verts: [2048]mesh.Vertex = undefined;
+                var idx: [8192]u32 = undefined;
+            };
+            var b: mesh.Builder = .{ .verts = &S.verts, .idx = &S.idx };
+            b.sphere(.zero, 1, .{ .color = .{ 1, 1, 1 }, .material = .painted }, 5);
+            r.sphere = b.upload("sphere");
+        }
+        r.dyn_agents = DynBuf.init(110_000, 220_000, "dyn-agents");
+        r.dyn_view = DynBuf.init(20_000, 40_000, "dyn-view");
+        r.dyn_fx = DynBuf.init(30_000, 60_000, "dyn-fx");
+        r.ensureTargets();
     }
 
-    fn buildWorld(r: *Renderer, map: *const mapmod.Map) void {
-        const S = struct {
-            var verts: [16384]Vertex = undefined;
-            var idx: [24576]u16 = undefined;
-        };
-        var b: MeshBuilder = .{ .verts = &S.verts, .idx = &S.idx };
-        // floor tiles
-        for (0..mapmod.H) |row| {
-            for (0..mapmod.W) |col| {
-                const ch = mapmod.layout[row][col];
-                if (ch == '#') continue;
-                const lo = mapmod.cellMin(@intCast(col), @intCast(row));
-                const hi = lo.add(.{ .x = mapmod.CELL, .z = mapmod.CELL });
-                const c: [4]f32 = switch (ch) {
-                    'A' => .{ 0.62, 0.52, 0.42, 1 },
-                    'B' => .{ 0.45, 0.53, 0.6, 1 },
-                    'a' => .{ 0.6, 0.45, 0.4, 1 },
-                    'd' => .{ 0.4, 0.55, 0.52, 1 },
-                    else => .{ 0.58, 0.56, 0.52, 1 },
-                };
-                b.quad(.{
-                    .{ .x = lo.x, .y = 0, .z = hi.z },
-                    .{ .x = hi.x, .y = 0, .z = hi.z },
-                    .{ .x = hi.x, .y = 0, .z = lo.z },
-                    .{ .x = lo.x, .y = 0, .z = lo.z },
-                }, .up, c);
+    fn ensureTargets(r: *Renderer) void {
+        const w: i32 = @max(1, @as(i32, @intFromFloat(@as(f32, @floatFromInt(sapp.width())) * r.render_scale)));
+        const h: i32 = @max(1, @as(i32, @intFromFloat(@as(f32, @floatFromInt(sapp.height())) * r.render_scale)));
+        if (w == r.rt.w and h == r.rt.h) return;
+        if (r.rt.w != 0) {
+            for ([_]sg.View{ r.rt.att_msaa, r.rt.att_resolve, r.rt.att_depth, r.rt.tex }) |v| sg.destroyView(v);
+            for ([_]sg.Image{ r.rt.msaa, r.rt.depth, r.rt.resolve }) |i| sg.destroyImage(i);
+            for (r.bloom) |bl| {
+                sg.destroyView(bl.att);
+                sg.destroyView(bl.tex);
+                sg.destroyImage(bl.img);
             }
         }
-        for (map.slice()) |bx| {
-            const center = bx.aabb.center();
-            const hsh = @abs(@sin(center.x * 12.9898 + center.z * 78.233)) * 0.08;
-            switch (bx.kind) {
-                .wall => b.box(bx.aabb.min, bx.aabb.max, .{ 0.78 - hsh, 0.7 - hsh, 0.6 - hsh, 1 }, .{ 0.55, 0.5, 0.45, 1 }, true),
-                .crate => b.box(bx.aabb.min, bx.aabb.max, .{ 0.55, 0.38, 0.22, 1 }, .{ 0.62, 0.45, 0.28, 1 }, true),
-                .tall_crate => b.box(bx.aabb.min, bx.aabb.max, .{ 0.35, 0.42, 0.48, 1 }, .{ 0.42, 0.5, 0.56, 1 }, true),
-            }
+        var rt: RenderTarget = .{ .w = w, .h = h };
+        rt.msaa = sg.makeImage(.{ .usage = .{ .color_attachment = true }, .width = w, .height = h, .pixel_format = HDR_FMT, .sample_count = MSAA, .label = "hdr-msaa" });
+        rt.depth = sg.makeImage(.{ .usage = .{ .depth_stencil_attachment = true }, .width = w, .height = h, .pixel_format = .DEPTH, .sample_count = MSAA, .label = "hdr-depth" });
+        rt.resolve = sg.makeImage(.{ .usage = .{ .resolve_attachment = true }, .width = w, .height = h, .pixel_format = HDR_FMT, .sample_count = 1, .label = "hdr" });
+        rt.att_msaa = sg.makeView(.{ .color_attachment = .{ .image = rt.msaa } });
+        rt.att_resolve = sg.makeView(.{ .resolve_attachment = .{ .image = rt.resolve } });
+        rt.att_depth = sg.makeView(.{ .depth_stencil_attachment = .{ .image = rt.depth } });
+        rt.tex = sg.makeView(.{ .texture = .{ .image = rt.resolve } });
+        r.rt = rt;
+        var bw = w;
+        var bh = h;
+        for (&r.bloom) |*bl| {
+            bw = @max(1, @divTrunc(bw, 2));
+            bh = @max(1, @divTrunc(bh, 2));
+            bl.w = bw;
+            bl.h = bh;
+            bl.img = sg.makeImage(.{ .usage = .{ .color_attachment = true }, .width = bw, .height = bh, .pixel_format = HDR_FMT, .sample_count = 1, .label = "bloom" });
+            bl.att = sg.makeView(.{ .color_attachment = .{ .image = bl.img } });
+            bl.tex = sg.makeView(.{ .texture = .{ .image = bl.img } });
         }
-        // site letters painted as big floor marks: small colored pillars at site centers
-        r.world = b.upload();
-    }
-
-    fn buildCube(r: *Renderer) void {
-        var verts: [24]Vertex = undefined;
-        var idx: [36]u16 = undefined;
-        var b: MeshBuilder = .{ .verts = &verts, .idx = &idx };
-        const w: [4]f32 = .{ 1, 1, 1, 1 };
-        b.box(.{ .x = -0.5, .y = -0.5, .z = -0.5 }, .{ .x = 0.5, .y = 0.5, .z = 0.5 }, w, w, false);
-        r.cube = b.upload();
-    }
-
-    fn buildSphere(r: *Renderer) void {
-        const SEG = 20;
-        const RINGS = 12;
-        var verts: [(SEG + 1) * (RINGS + 1)]Vertex = undefined;
-        var idx: [SEG * RINGS * 6]u16 = undefined;
-        var nv: usize = 0;
-        for (0..RINGS + 1) |ri| {
-            const v = @as(f32, @floatFromInt(ri)) / RINGS;
-            const phi = v * std.math.pi;
-            for (0..SEG + 1) |si| {
-                const u = @as(f32, @floatFromInt(si)) / SEG;
-                const th = u * std.math.tau;
-                const n = Vec3{ .x = @sin(phi) * @cos(th), .y = @cos(phi), .z = @sin(phi) * @sin(th) };
-                verts[nv] = .{ .px = n.x, .py = n.y, .pz = n.z, .nx = n.x, .ny = n.y, .nz = n.z, .r = 1, .g = 1, .b = 1, .a = 1 };
-                nv += 1;
-            }
-        }
-        var ni: usize = 0;
-        for (0..RINGS) |ri| {
-            for (0..SEG) |si| {
-                const a: u16 = @intCast(ri * (SEG + 1) + si);
-                const b2: u16 = a + SEG + 1;
-                const ids = [6]u16{ a, a + 1, b2, a + 1, b2 + 1, b2 };
-                for (ids) |i| {
-                    idx[ni] = i;
-                    ni += 1;
-                }
-            }
-        }
-        r.sphere = .{
-            .vbuf = sg.makeBuffer(.{ .data = sg.asRange(&verts) }),
-            .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(&idx) }),
-            .count = @intCast(ni),
-        };
-    }
-
-    // -----------------------------------------------------------------------
-
-    fn drawMesh(r: *Renderer, mesh: Mesh, model: Mat4, tint: [4]f32) void {
-        var bind: sg.Bindings = .{};
-        bind.vertex_buffers[0] = mesh.vbuf;
-        bind.index_buffer = mesh.ibuf;
-        sg.applyBindings(bind);
-        const vs: shd.VsParams = .{ .vp = r.vp, .model = model, .tint = .{ .x = tint[0], .y = tint[1], .z = tint[2], .w = tint[3] } };
-        sg.applyUniforms(shd.UB_vs_params, sg.asRange(&vs));
-        sg.draw(0, mesh.count, 1);
-    }
-
-    fn applyFs(r: *Renderer, pattern: f32, unlit: f32, flash: f32) void {
-        r.fs.params = .{ .x = pattern, .y = unlit, .z = flash };
-        sg.applyUniforms(shd.UB_fs_params, sg.asRange(&r.fs));
-    }
-
-    fn cubeAt(r: *Renderer, base: Mat4, center: Vec3, size: Vec3, tint: [4]f32) void {
-        r.drawMesh(r.cube, base.mul(Mat4.translate(center)).mul(Mat4.scaling(size)), tint);
     }
 
     pub const View = struct {
@@ -281,241 +351,17 @@ pub const Renderer = struct {
         time: f32,
     };
 
-    /// Call before the render pass: sets up camera matrices and records the
-    /// sokol-gl effect geometry (sokol-gl must have all vertices recorded
-    /// before its first draw call in a frame).
+    /// Advance effects; call once per frame before render().
     pub fn prepare(r: *Renderer, view: View, dt: f32) void {
-        const fwd = m.dirFromAngles(view.yaw, view.pitch);
-        const proj = Mat4.persp(view.fov_y, view.aspect, 0.05, 300);
-        const v = Mat4.lookat(view.eye, view.eye.add(fwd), .up);
-        r.vp = proj.mul(v);
-        r.cam = view.eye;
-        r.fs = .{
-            .cam_pos = .{ .x = view.eye.x, .y = view.eye.y, .z = view.eye.z, .w = 1 },
-            .fog_color = .{ .x = 0.62, .y = 0.7, .z = 0.8, .w = 0.006 },
-            .params = .{},
-        };
-        r.recordEffects(dt);
-    }
-
-    pub fn draw(r: *Renderer, g: *const game.Game, view: View) void {
-        // ---- opaque
-        sg.applyPipeline(r.pip);
-        r.applyFs(1, 0, 0);
-        r.drawMesh(r.world, Mat4.identity, .{ 1, 1, 1, 1 });
-        r.applyFs(0, 0, 0);
-
-        const pteam = view.my_team;
-        for (g.agents[0..g.num_agents], 0..) |*a, i| {
-            if (view.viewer != null and view.viewer.? == i and a.alive) continue;
-            if (!a.alive and a.death_t > 12) continue;
-            r.drawAgent(g, a, @intCast(i), a.team == pteam, view.time);
-        }
-
-        // charge on the ground
-        switch (g.charge) {
-            .dropped, .planted => |p| {
-                const planted = g.charge == .planted;
-                const blink = planted and @mod(view.time, if (g.phase_t < 10) @as(f32, 0.3) else 1.0) < 0.15;
-                const base = Mat4.translate(p);
-                r.cubeAt(base, .{ .y = 0.12 }, .{ .x = 0.45, .y = 0.24, .z = 0.3 }, .{ 0.2, 0.2, 0.22, 1 });
-                r.applyFs(0, 1, 0);
-                r.cubeAt(base, .{ .y = 0.27 }, .{ .x = 0.12, .y = 0.06, .z = 0.12 }, if (blink) .{ 1, 0.2, 0.1, 1 } else .{ 0.6, 0.1, 0.05, 1 });
-                r.applyFs(0, 0, 0);
-            },
-            else => {},
-        }
-
-        // projectiles
-        for (g.projectiles[0..g.num_projectiles]) |p| {
-            const c: [4]f32 = if (p.kind == .smoke) .{ 0.5, 0.45, 0.6, 1 } else .{ 1, 0.95, 0.6, 1 };
-            r.drawMesh(r.sphere, Mat4.translate(p.pos).mul(Mat4.scaling(.{ .x = 0.09, .y = 0.09, .z = 0.09 })), c);
-        }
-
-        // ---- translucent: smokes, bursts
-        sg.applyPipeline(r.pip_alpha);
-        r.applyFs(0, 0, 0);
-        for (g.smokes[0..g.num_smokes]) |s| {
-            const rad = s.radius();
-            const model = Mat4.translate(s.pos).mul(Mat4.scaling(.{ .x = rad, .y = rad * 0.85, .z = rad }));
-            r.drawMesh(r.sphere, model, .{ 0.5, 0.46, 0.6, 0.97 });
-            const model2 = Mat4.translate(s.pos.add(.{ .y = 0.2 })).mul(Mat4.scaling(.{ .x = rad * 1.08, .y = rad * 0.95, .z = rad * 1.08 }));
-            r.drawMesh(r.sphere, model2, .{ 0.55, 0.5, 0.65, 0.45 });
-        }
-        r.applyFs(0, 1, 0);
-        for (r.bursts[0..r.num_bursts]) |b| {
-            switch (b.kind) {
-                .explosion => {
-                    const k = 1 - b.t / 1.2;
-                    const rad = 1 + k * game.EXPLOSION_RADIUS;
-                    r.drawMesh(r.sphere, Mat4.translate(b.p).mul(Mat4.scaling(.{ .x = rad, .y = rad, .z = rad })), .{ 1, 0.55, 0.15, 0.6 * (1 - k) });
-                },
-                .flash => {
-                    const k = 1 - b.t / 0.3;
-                    const rad = 0.3 + k * 1.5;
-                    r.drawMesh(r.sphere, Mat4.translate(b.p).mul(Mat4.scaling(.{ .x = rad, .y = rad, .z = rad })), .{ 1, 1, 0.9, 0.9 * (1 - k) });
-                },
-            }
-        }
-
-        // effects layer 0 (tracers/sparks)
-        sgl.drawLayer(0);
-
-        // ---- viewmodel
-        if (view.show_viewmodel and view.viewer != null) {
-            const a = &g.agents[view.viewer.?];
-            if (a.alive) r.drawViewmodel(g, a, view);
-        }
-    }
-
-    fn drawAgent(r: *Renderer, g: *const game.Game, a: *const game.Agent, idx: u8, ally: bool, time: f32) void {
-        _ = time;
-        const k = a.height() / game.STAND_H;
-        var base = Mat4.translate(a.pos).mul(Mat4.rotY(-a.yaw));
-        if (!a.alive) base = base.mul(Mat4.rotX(-std.math.pi / 2.0 * @min(a.death_t * 3, 1.0))).mul(Mat4.translate(.{ .y = 0.15 }));
-        const team_c: [4]f32 = if (ally) .{ 0.2, 0.62, 0.72, 1 } else .{ 0.86, 0.28, 0.24, 1 };
-        const dark: [4]f32 = .{ 0.16, 0.17, 0.2, 1 };
-        const skin: [4]f32 = .{ 0.8, 0.65, 0.52, 1 };
-        // legs
-        r.cubeAt(base, .{ .x = -0.12, .y = 0.42 * k }, .{ .x = 0.17, .y = 0.84 * k, .z = 0.2 }, dark);
-        r.cubeAt(base, .{ .x = 0.12, .y = 0.42 * k }, .{ .x = 0.17, .y = 0.84 * k, .z = 0.2 }, dark);
-        // torso
-        r.cubeAt(base, .{ .y = 1.14 * k }, .{ .x = 0.5, .y = 0.6 * k, .z = 0.3 }, team_c);
-        // head + visor
-        const hy = a.height() - 0.16;
-        r.cubeAt(base, .{ .y = hy }, .{ .x = 0.26, .y = 0.28, .z = 0.26 }, skin);
-        r.cubeAt(base, .{ .y = hy + 0.1 }, .{ .x = 0.28, .y = 0.1, .z = 0.28 }, team_c);
-        r.cubeAt(base, .{ .y = hy, .z = -0.13 }, .{ .x = 0.2, .y = 0.07, .z = 0.03 }, dark);
-        // arms + gun
-        const ay = 1.3 * k;
-        const w = wpn.get(a.weapon());
-        const wc: [4]f32 = .{ w.color[0], w.color[1], w.color[2], 1 };
-        r.cubeAt(base, .{ .x = 0.2, .y = ay, .z = -0.18 }, .{ .x = 0.1, .y = 0.1, .z = 0.4 }, team_c);
-        r.cubeAt(base, .{ .x = -0.12, .y = ay, .z = -0.25 }, .{ .x = 0.1, .y = 0.1, .z = 0.45 }, team_c);
-        r.cubeAt(base, .{ .x = 0.06, .y = ay + 0.05, .z = -0.4 - w.length * 0.5 }, .{ .x = 0.07, .y = 0.11, .z = 0.25 + w.length }, wc);
-        // charge on back
-        switch (g.charge) {
-            .carried => |c| if (c == idx and a.alive) {
-                r.cubeAt(base, .{ .y = 1.15 * k, .z = 0.22 }, .{ .x = 0.34, .y = 0.3, .z = 0.14 }, .{ 0.25, 0.25, 0.28, 1 });
-            },
-            else => {},
-        }
-        // muzzle flash
-        if (a.muzzle_t > 0 and a.alive) {
-            r.applyFs(0, 1, 0);
-            r.cubeAt(base, .{ .x = 0.06, .y = ay + 0.05, .z = -0.55 - w.length }, .{ .x = 0.12, .y = 0.12, .z = 0.12 }, .{ 1, 0.85, 0.4, 1 });
-            r.applyFs(0, 0, 0);
-        }
-    }
-
-    fn drawViewmodel(r: *Renderer, g: *const game.Game, a: *const game.Agent, view: View) void {
-        _ = g;
-        const w = wpn.get(a.weapon());
-        if (a.scoped and w.zoom_fov > 0) return;
-        sg.applyPipeline(r.pip_overlay);
-        r.applyFs(0, 0, 0);
-
-        const fwd = m.dirFromAngles(view.yaw, view.pitch);
-        const right = m.rightFromYaw(view.yaw);
-        const up = right.cross(fwd).norm();
-        // lower the gun while reloading/switching, kick back on fire
-        var drop: f32 = 0;
-        if (a.reload_t > 0) drop = 0.12 * @sin(@min(1.0, (w.reload_time - a.reload_t) / w.reload_time) * std.math.pi);
-        if (a.switch_t > 0) drop = a.switch_t * 0.4;
-        const kick = if (a.muzzle_t > 0) @as(f32, 0.03) else 0;
-        const bob_x = @sin(view.bob) * 0.012;
-        const bob_y = @abs(@cos(view.bob)) * 0.012;
-        const ads = a.scoped;
-        const side: f32 = if (ads) 0.0 else 0.17;
-        const pos = view.eye
-            .add(right.scale(side + bob_x))
-            .add(up.scale(-0.15 - drop + bob_y + (if (ads) @as(f32, 0.05) else 0)))
-            .add(fwd.scale(0.36 - kick));
-        const base = Mat4.basis(right, up, fwd.scale(-1), pos).mul(Mat4.rotX(-drop * 2)).mul(Mat4.scaling(.{ .x = 0.6, .y = 0.6, .z = 0.6 }));
-
-        const wc: [4]f32 = .{ w.color[0], w.color[1], w.color[2], 1 };
-        const dark: [4]f32 = .{ 0.12, 0.12, 0.14, 1 };
-        const glove: [4]f32 = .{ 0.22, 0.24, 0.27, 1 };
-        const team_c: [4]f32 = if (a.team == .attack) .{ 0.7, 0.3, 0.22, 1 } else .{ 0.2, 0.55, 0.62, 1 };
-        const L = w.length;
-        // sleeve + hand (behind gun)
-        r.cubeAt(base, .{ .x = 0.04, .y = -0.12, .z = 0.18 }, .{ .x = 0.09, .y = 0.09, .z = 0.3 }, team_c);
-        // receiver
-        r.cubeAt(base, .{ .z = -0.05 }, .{ .x = 0.065, .y = 0.1, .z = 0.22 + L * 0.3 }, wc);
-        // barrel
-        r.cubeAt(base, .{ .y = 0.02, .z = -0.16 - L * 0.5 }, .{ .x = 0.035, .y = 0.035, .z = L }, dark);
-        // grip + mag
-        r.cubeAt(base, .{ .y = -0.09, .z = 0.04 }, .{ .x = 0.05, .y = 0.12, .z = 0.06 }, dark);
-        if (w.slot == .primary) r.cubeAt(base, .{ .y = -0.1, .z = -0.1 }, .{ .x = 0.045, .y = 0.13, .z = 0.07 }, dark);
-        if (w.zoom_fov > 0) r.cubeAt(base, .{ .y = 0.085, .z = -0.06 }, .{ .x = 0.05, .y = 0.05, .z = 0.22 }, dark);
-        r.cubeAt(base, .{ .y = -0.07, .z = 0.05 }, .{ .x = 0.075, .y = 0.07, .z = 0.08 }, glove);
-        // front hand
-        if (w.slot == .primary) r.cubeAt(base, .{ .x = -0.02, .y = -0.05, .z = -0.2 }, .{ .x = 0.08, .y = 0.06, .z = 0.09 }, glove);
-        // muzzle flash
-        if (a.muzzle_t > 0) {
-            r.applyFs(0, 1, 0);
-            r.cubeAt(base, .{ .y = 0.02, .z = -0.2 - L }, .{ .x = 0.09, .y = 0.09, .z = 0.06 }, .{ 1, 0.85, 0.45, 1 });
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Effects
-
-    pub fn addTracer(r: *Renderer, a: Vec3, b: Vec3, player: bool) void {
-        if (r.num_tracers >= r.tracers.len) return;
-        r.tracers[r.num_tracers] = .{ .a = a, .b = b, .t = 0.08, .player = player };
-        r.num_tracers += 1;
-    }
-
-    pub fn addSparks(r: *Renderer, p: Vec3, n: Vec3, count: usize, c: [3]f32, rng: std.Random) void {
-        for (0..count) |_| {
-            if (r.num_sparks >= r.sparks.len) return;
-            const rv = Vec3{ .x = rng.float(f32) - 0.5, .y = rng.float(f32) - 0.5, .z = rng.float(f32) - 0.5 };
-            r.sparks[r.num_sparks] = .{ .p = p, .v = n.scale(2.5).add(rv.scale(4)), .t = 0.3 + rng.float(f32) * 0.3, .c = c };
-            r.num_sparks += 1;
-        }
-    }
-
-    pub fn addBurst(r: *Renderer, p: Vec3, explosion: bool) void {
-        if (r.num_bursts >= r.bursts.len) return;
-        r.bursts[r.num_bursts] = .{ .p = p, .t = if (explosion) 1.2 else 0.3, .kind = if (explosion) .explosion else .flash };
-        r.num_bursts += 1;
-    }
-
-    fn recordEffects(r: *Renderer, dt: f32) void {
-        sgl.layer(0);
-        sgl.defaults();
-        sgl.loadPipeline(r.sgl_3d);
-        sgl.matrixModeProjection();
-        sgl.loadMatrix(&r.vp.m[0]);
-        sgl.matrixModeModelview();
-        sgl.loadIdentity();
-
-        // tracers as camera-facing ribbons
-        sgl.beginQuads();
+        r.time = view.time;
         var i: usize = 0;
         while (i < r.num_tracers) {
-            const t = &r.tracers[i];
-            t.t -= dt;
-            if (t.t <= 0) {
+            r.tracers[i].t -= dt;
+            if (r.tracers[i].t <= 0) {
                 r.tracers[i] = r.tracers[r.num_tracers - 1];
                 r.num_tracers -= 1;
-                continue;
-            }
-            const alpha = t.t / 0.08;
-            const d = t.b.sub(t.a).norm();
-            const to_cam = r.cam.sub(t.a).norm();
-            const side = d.cross(to_cam).norm().scale(0.012);
-            const start = t.a.add(d.scale(if (t.player) @as(f32, 1.0) else 0.3));
-            sgl.c4f(1, 0.9, 0.55, 0.0);
-            sgl.v3f(start.x - side.x, start.y - side.y, start.z - side.z);
-            sgl.v3f(start.x + side.x, start.y + side.y, start.z + side.z);
-            sgl.c4f(1, 0.9, 0.55, 0.75 * alpha);
-            sgl.v3f(t.b.x + side.x, t.b.y + side.y, t.b.z + side.z);
-            sgl.v3f(t.b.x - side.x, t.b.y - side.y, t.b.z - side.z);
-            i += 1;
+            } else i += 1;
         }
-        // sparks as small quads
         i = 0;
         while (i < r.num_sparks) {
             const s = &r.sparks[i];
@@ -525,30 +371,577 @@ pub const Renderer = struct {
                 r.num_sparks -= 1;
                 continue;
             }
-            s.v.y -= 9 * dt;
+            s.v.y -= 9.5 * dt;
+            s.v = s.v.scale(@exp(-1.5 * dt));
             s.p = s.p.add(s.v.scale(dt));
-            const sz: f32 = 0.035;
-            const to_cam = r.cam.sub(s.p).norm();
-            const ax = to_cam.cross(.up).norm().scale(sz);
-            const ay = ax.cross(to_cam).norm().scale(sz);
-            sgl.c4f(s.c[0], s.c[1], s.c[2], @min(1, s.t * 4));
-            sgl.v3f(s.p.x - ax.x - ay.x, s.p.y - ax.y - ay.y, s.p.z - ax.z - ay.z);
-            sgl.v3f(s.p.x + ax.x - ay.x, s.p.y + ax.y - ay.y, s.p.z + ax.z - ay.z);
-            sgl.v3f(s.p.x + ax.x + ay.x, s.p.y + ax.y + ay.y, s.p.z + ax.z + ay.z);
-            sgl.v3f(s.p.x - ax.x + ay.x, s.p.y - ax.y + ay.y, s.p.z - ax.z + ay.z);
+            if (s.p.y < 0.01) {
+                s.p.y = 0.01;
+                s.v.y = -s.v.y * 0.35;
+            }
             i += 1;
         }
-        sgl.end();
-
         i = 0;
         while (i < r.num_bursts) {
             r.bursts[i].t -= dt;
             if (r.bursts[i].t <= 0) {
                 r.bursts[i] = r.bursts[r.num_bursts - 1];
                 r.num_bursts -= 1;
-                continue;
-            }
-            i += 1;
+            } else i += 1;
         }
     }
+
+    // -----------------------------------------------------------------------
+
+    fn applyVs(r: *Renderer, vp: Mat4, model: Mat4, tint: [4]f32) void {
+        const vs: shd.VsParams = .{
+            .vp = vp,
+            .model = model,
+            .light_vp = r.light_vp,
+            .tint = .{ .x = tint[0], .y = tint[1], .z = tint[2], .w = tint[3] },
+        };
+        sg.applyUniforms(shd.UB_vs_params, sg.asRange(&vs));
+    }
+
+    fn applyFs(r: *Renderer, unlit: f32, gain: f32, alpha: f32, rim: f32) void {
+        r.fs.misc = .{ .x = unlit, .y = gain, .z = alpha, .w = rim };
+        sg.applyUniforms(shd.UB_fs_params, sg.asRange(&r.fs));
+    }
+
+    fn bindMesh(r: *Renderer, vb: sg.Buffer, ib: sg.Buffer, with_shadow: bool) void {
+        var bind: sg.Bindings = .{};
+        bind.vertex_buffers[0] = vb;
+        bind.index_buffer = ib;
+        if (with_shadow) {
+            bind.views[shd.VIEW_shadow_map] = r.shadow_tex;
+            bind.samplers[shd.SMP_shadow_smp] = r.shadow_smp;
+        }
+        sg.applyBindings(bind);
+    }
+
+    fn addLight(r: *Renderer, p: Vec3, c: [3]f32, radius: f32) void {
+        if (r.num_lights >= r.lights.len) return;
+        r.lights[r.num_lights] = .{ .p = p, .c = c, .r = radius };
+        r.num_lights += 1;
+    }
+
+    /// Renders the whole 3D frame and leaves the swapchain pass open with
+    /// the tonemapped image drawn, ready for HUD overlays.
+    pub fn render(r: *Renderer, g: *const game.Game, view: View, dt: f32) void {
+        r.ensureTargets();
+        const aspect = @as(f32, @floatFromInt(r.rt.w)) / @as(f32, @floatFromInt(r.rt.h));
+
+        // ---- camera + light matrices
+        r.fwd = m.dirFromAngles(view.yaw, view.pitch);
+        r.cam = view.eye;
+        const viewm = Mat4.lookat(view.eye, view.eye.add(r.fwd), .up);
+        r.vp = Mat4.perspective(view.fov_y, aspect, NEAR, FAR, r.zero_one).mul(viewm);
+        var squash = Mat4.identity;
+        squash.m[10] = 0.04;
+        if (!r.zero_one) squash.m[14] = -0.96;
+        r.view_vp = squash.mul(Mat4.perspective(VIEWMODEL_FOV, aspect, 0.01, 10, r.zero_one)).mul(viewm);
+        const sun = SUN_DIR.norm();
+        const light_view = Mat4.lookat(sun.scale(150), .zero, .up);
+        r.light_vp = Mat4.ortho(-58, 58, -58, 58, 20, 300, r.zero_one).mul(light_view);
+
+        // ---- build dynamic geometry
+        r.num_lights = 0;
+        r.buildAgents(g, view, dt);
+        r.buildViewmodel(g, view);
+        r.buildFx(g, view);
+
+        // ---- fragment uniforms
+        r.fs.cam_pos = v4p(view.eye, view.time);
+        r.fs.sun_dir = v4p(sun, 0);
+        r.fs.sun_col = v4(SUN_COL, 0);
+        r.fs.sky_top = v4(SKY_TOP, 0);
+        r.fs.sky_horizon = v4(SKY_HORIZON, 0);
+        r.fs.ground_col = v4(GROUND, 0);
+        r.fs.fog = .{ .x = 0.0032, .y = 0.62, .z = 0.35 };
+        r.fs.shadow_cfg = .{
+            .x = if (r.zero_one) 0 else 1,
+            .y = if (r.origin_tl) 1 else 0,
+            .z = 1.0 / @as(f32, SHADOW_SIZE),
+            .w = 0.00012,
+        };
+        r.pickLamps();
+        for (0..8) |i| {
+            if (i < r.num_lights) {
+                const l = r.lights[i];
+                r.fs.light_pos[i] = v4p(l.p, l.r);
+                r.fs.light_col[i] = v4(l.c, 0);
+            } else {
+                r.fs.light_pos[i] = .{};
+                r.fs.light_col[i] = .{};
+            }
+        }
+
+        // ---- shadow pass
+        {
+            var pass: sg.Pass = .{ .label = "shadow" };
+            pass.action.depth = .{ .load_action = .CLEAR, .store_action = .STORE, .clear_value = 1 };
+            pass.attachments.depth_stencil = r.shadow_att;
+            sg.beginPass(pass);
+            sg.applyPipeline(r.pip_shadow);
+            const sp: shd.ShadowParams = .{ .light_mvp = r.light_vp };
+            sg.applyUniforms(shd.UB_shadow_params, sg.asRange(&sp));
+            r.bindMesh(r.level.mesh.vbuf, r.level.mesh.ibuf, false);
+            sg.draw(0, r.level.mesh.count, 1);
+            if (r.dyn_agents.count > 0) {
+                r.bindMesh(r.dyn_agents.vbuf, r.dyn_agents.ibuf, false);
+                sg.draw(0, r.dyn_agents.count, 1);
+            }
+            sg.endPass();
+        }
+
+        // ---- HDR scene pass
+        {
+            var pass: sg.Pass = .{ .label = "scene" };
+            pass.action.colors[0] = .{ .load_action = .CLEAR, .store_action = .DONTCARE, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 } };
+            pass.action.depth = .{ .load_action = .CLEAR, .clear_value = 1 };
+            pass.attachments.colors[0] = r.rt.att_msaa;
+            pass.attachments.resolves[0] = r.rt.att_resolve;
+            pass.attachments.depth_stencil = r.rt.att_depth;
+            sg.beginPass(pass);
+
+            // sky
+            sg.applyPipeline(r.pip_sky);
+            {
+                const ty = @tan(view.fov_y * std.math.pi / 360.0);
+                const tx = ty * aspect;
+                const right = r.fwd.cross(.up).norm();
+                const up = right.cross(r.fwd).norm();
+                const sv: shd.SkyVsParams = .{
+                    .cam_fwd = v4p(r.fwd, 0),
+                    .cam_right = v4p(right.scale(tx), 0),
+                    .cam_up = v4p(up.scale(ty), 0),
+                };
+                const sf: shd.SkyFsParams = .{
+                    .sun_dir = v4p(sun, 0),
+                    .sun_col = v4(SUN_COL, 0),
+                    .sky_top = v4(SKY_TOP, 0),
+                    .sky_horizon = v4(SKY_HORIZON, 0),
+                    .time = .{ .x = view.time },
+                };
+                sg.applyUniforms(shd.UB_sky_vs_params, sg.asRange(&sv));
+                sg.applyUniforms(shd.UB_sky_fs_params, sg.asRange(&sf));
+                sg.draw(0, 3, 1);
+            }
+
+            // opaque level + operators
+            sg.applyPipeline(r.pip_world);
+            r.bindMesh(r.level.mesh.vbuf, r.level.mesh.ibuf, true);
+            r.applyVs(r.vp, Mat4.identity, .{ 1, 1, 1, 1 });
+            r.applyFs(0, 5, 1, 0);
+            sg.draw(0, r.level.mesh.count, 1);
+            if (r.dyn_agents.count > 0) {
+                r.bindMesh(r.dyn_agents.vbuf, r.dyn_agents.ibuf, true);
+                r.applyFs(0, 6, 1, 0.6);
+                sg.draw(0, r.dyn_agents.count, 1);
+            }
+
+            // smoke shells
+            if (g.num_smokes > 0) {
+                sg.applyPipeline(r.pip_alpha);
+                r.bindMesh(r.sphere.vbuf, r.sphere.ibuf, true);
+                r.applyFs(0, 1, 1, 0);
+                for (g.smokes[0..g.num_smokes]) |s| {
+                    const rad = s.radius();
+                    const shells = [_][2]f32{ .{ 1.0, 0.55 }, .{ 0.9, 0.7 }, .{ 0.75, 0.85 } };
+                    for (shells, 0..) |sh, k| {
+                        const rr = rad * sh[0];
+                        const wob = @sin(view.time * 0.7 + @as(f32, @floatFromInt(k)) * 2.1) * 0.04;
+                        const model = Mat4.translate(s.pos.add(.{ .y = 0.1 * @as(f32, @floatFromInt(k)) })).mul(Mat4.rotY(view.time * 0.05 * @as(f32, @floatFromInt(k + 1)))).mul(Mat4.scaling(.{ .x = rr * (1 + wob), .y = rr * 0.86, .z = rr * (1 - wob) }));
+                        r.applyVs(r.vp, model, .{ 0.66, 0.6, 0.74, sh[1] });
+                        sg.draw(0, r.sphere.count, 1);
+                    }
+                }
+            }
+
+            // additive FX
+            if (r.dyn_fx.count > 0) {
+                sg.applyPipeline(r.pip_add);
+                r.bindMesh(r.dyn_fx.vbuf, r.dyn_fx.ibuf, true);
+                r.applyVs(r.vp, Mat4.identity, .{ 1, 1, 1, 1 });
+                r.applyFs(1, 7, 1, 0);
+                sg.draw(0, r.dyn_fx.count, 1);
+            }
+
+            // first-person weapon (depth-squashed into the front of the range)
+            if (r.dyn_view.count > 0) {
+                sg.applyPipeline(r.pip_view);
+                r.bindMesh(r.dyn_view.vbuf, r.dyn_view.ibuf, true);
+                r.applyVs(r.view_vp, Mat4.identity, .{ 1, 1, 1, 1 });
+                r.applyFs(0, 6, 1, 0.25);
+                sg.draw(0, r.dyn_view.count, 1);
+            }
+            sg.endPass();
+        }
+
+        // ---- bloom
+        {
+            var src = r.rt.tex;
+            var sw = r.rt.w;
+            var sh = r.rt.h;
+            for (&r.bloom, 0..) |*bl, i| {
+                var pass: sg.Pass = .{ .label = "bloom-down" };
+                pass.action.colors[0] = .{ .load_action = .DONTCARE };
+                pass.attachments.colors[0] = bl.att;
+                sg.beginPass(pass);
+                sg.applyPipeline(r.pip_down);
+                r.bindPost(src, null);
+                const fv: post.FsVsParams = .{ .flip = .{ .x = if (r.origin_tl) 1 else 0 } };
+                sg.applyUniforms(post.UB_fs_vs_params, sg.asRange(&fv));
+                const dp: post.DownParams = .{
+                    .texel = .{ .x = 1 / @as(f32, @floatFromInt(sw)), .y = 1 / @as(f32, @floatFromInt(sh)) },
+                    .cfg = .{ .x = 1.4, .y = 0.7, .z = if (i == 0) 1 else 0 },
+                };
+                sg.applyUniforms(post.UB_down_params, sg.asRange(&dp));
+                sg.draw(0, 3, 1);
+                sg.endPass();
+                src = bl.tex;
+                sw = bl.w;
+                sh = bl.h;
+            }
+            var i: usize = BLOOM_LEVELS - 1;
+            while (i > 0) : (i -= 1) {
+                const from = &r.bloom[i];
+                const to = &r.bloom[i - 1];
+                var pass: sg.Pass = .{ .label = "bloom-up" };
+                pass.action.colors[0] = .{ .load_action = .LOAD };
+                pass.attachments.colors[0] = to.att;
+                sg.beginPass(pass);
+                sg.applyPipeline(r.pip_up);
+                r.bindPost(from.tex, null);
+                const fv: post.FsVsParams = .{ .flip = .{ .x = if (r.origin_tl) 1 else 0 } };
+                sg.applyUniforms(post.UB_fs_vs_params, sg.asRange(&fv));
+                const up: post.UpParams = .{
+                    .texel = .{ .x = 1 / @as(f32, @floatFromInt(from.w)), .y = 1 / @as(f32, @floatFromInt(from.h)) },
+                    .cfg = .{ .x = 1.0, .y = 0.85 },
+                };
+                sg.applyUniforms(post.UB_up_params, sg.asRange(&up));
+                sg.draw(0, 3, 1);
+                sg.endPass();
+            }
+        }
+
+        // ---- composite to the swapchain (left open for the HUD)
+        {
+            var action: sg.PassAction = .{};
+            action.colors[0] = .{ .load_action = .CLEAR, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 } };
+            sg.beginPass(.{ .action = action, .swapchain = sglue.swapchain(), .label = "composite" });
+            sg.applyPipeline(r.pip_comp);
+            r.bindPost(r.rt.tex, r.bloom[0].tex);
+            const fv: post.FsVsParams = .{ .flip = .{ .x = if (r.origin_tl) 1 else 0 } };
+            sg.applyUniforms(post.UB_fs_vs_params, sg.asRange(&fv));
+            const cp: post.CompositeParams = .{
+                .cfg = .{ .x = 0.78, .y = 0.14, .z = 0.6, .w = 1.12 },
+                .grade = .{ .x = 0.92, .y = 0.98, .z = 1.08, .w = 1.05 },
+            };
+            sg.applyUniforms(post.UB_composite_params, sg.asRange(&cp));
+            sg.draw(0, 3, 1);
+        }
+    }
+
+    fn bindPost(r: *Renderer, a: sg.View, b: ?sg.View) void {
+        var bind: sg.Bindings = .{};
+        bind.views[0] = a;
+        if (b) |bb| bind.views[1] = bb;
+        bind.samplers[0] = r.lin_smp;
+        sg.applyBindings(bind);
+    }
+
+    /// Fill remaining light slots with the lamps closest to the camera.
+    fn pickLamps(r: *Renderer) void {
+        const lamps = r.level.lamps;
+        var used: [128]bool = @splat(false);
+        while (r.num_lights < r.lights.len) {
+            var best: ?usize = null;
+            var best_d: f32 = 30 * 30;
+            for (lamps, 0..) |l, i| {
+                if (used[i]) continue;
+                const d = l.pos.sub(r.cam);
+                const dd = d.dot(d);
+                // prefer lamps in front of the camera
+                const facing = d.dot(r.fwd);
+                const score = if (facing < -4) dd * 4 else dd;
+                if (score < best_d) {
+                    best_d = score;
+                    best = i;
+                }
+            }
+            const i = best orelse break;
+            used[i] = true;
+            const c = lamps[i].color;
+            r.addLight(lamps[i].pos, .{ c[0] * 2.2, c[1] * 2.2, c[2] * 2.2 }, 6.5);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // dynamic geometry
+
+    fn buildAgents(r: *Renderer, g: *const game.Game, view: View, dt: f32) void {
+        var b: mesh.Builder = .{ .verts = &dyn_verts, .idx = &dyn_idx };
+        for (g.agents[0..g.num_agents], 0..) |*a, i| {
+            models.updateAnim(&r.anims[i], a, dt);
+            if (view.viewer != null and view.viewer.? == i and a.alive) {
+                continue;
+            }
+            if (!a.alive and a.death_t > 12) continue;
+            // cheap frustum-ish cull (still cast shadows when just behind us)
+            const to = a.pos.sub(view.eye);
+            if (to.dot(r.fwd) < -6 and to.len() > 12) continue;
+            const ally = a.team == view.my_team;
+            const accent = if (ally) models.ALLY_ACCENT else models.ENEMY_ACCENT;
+            const carrying = switch (g.charge) {
+                .carried => |c| c == i,
+                else => false,
+            };
+            const res = models.buildOperator(&b, a, &r.anims[i], accent, carrying);
+            r.muzzles[i] = res.muzzle;
+            if (a.muzzle_t > 0 and a.alive) {
+                r.addLight(res.muzzle.add(res.muzzle_dir.scale(0.1)), .{ 9, 6, 2.5 }, 5);
+            }
+        }
+
+        // the charge on the ground
+        switch (g.charge) {
+            .dropped, .planted => |p| {
+                const planted = g.charge == .planted;
+                const fast = g.phase_t < 10;
+                const blink = planted and @mod(view.time, if (fast) @as(f32, 0.3) else 1.0) < 0.15;
+                const steelc: mesh.Surface = .{ .color = mesh.hex(0x2D3135), .material = .painted, .roughness = 0.4, .metal = 0.7 };
+                const s = b.xf;
+                b.xf = Mat4.translate(p);
+                b.roundBox(V(0, 0.11, 0), V(0.22, 0.11, 0.15), 0.03, steelc, 1);
+                b.roundBox(V(0, 0.23, 0), V(0.14, 0.02, 0.09), 0.01, .{ .color = mesh.hex(0x1A1B1D), .material = .rubber }, 1);
+                b.roundBox(V(0, 0.255, 0), V(0.05, 0.012, 0.05), 0.01, .{ .color = if (blink) .{ 1, 0.25, 0.1 } else .{ 0.35, 0.06, 0.03 }, .material = .emissive }, 1);
+                b.roundBox(V(0.15, 0.24, 0.0), V(0.01, 0.06, 0.01), 0.005, steelc, 1);
+                b.xf = s;
+                if (blink) r.addLight(p.add(.{ .y = 0.5 }), .{ 6, 1.2, 0.4 }, 5);
+            },
+            else => {},
+        }
+
+        // thrown abilities
+        for (g.projectiles[0..g.num_projectiles]) |p| {
+            const c: [3]f32 = if (p.kind == .smoke) .{ 0.45, 0.42, 0.55 } else .{ 0.9, 0.85, 0.6 };
+            b.roundBox(p.pos, V(0.06, 0.09, 0.06), 0.05, .{ .color = c, .material = .painted, .roughness = 0.4, .metal = 0.5 }, 1);
+            b.roundBox(p.pos.add(.{ .y = 0.09 }), V(0.02, 0.012, 0.02), 0.01, .{ .color = if (p.kind == .smoke) .{ 0.6, 0.4, 1 } else .{ 1, 0.9, 0.4 }, .material = .emissive }, 1);
+        }
+        r.dyn_agents.upload(&b);
+    }
+
+    fn buildViewmodel(r: *Renderer, g: *const game.Game, view: View) void {
+        var b: mesh.Builder = .{ .verts = dyn_verts[110_000..], .idx = dyn_idx[220_000..] };
+        defer r.dyn_view.upload(&b);
+        if (!view.show_viewmodel or view.viewer == null) return;
+        const a = &g.agents[view.viewer.?];
+        if (!a.alive) return;
+        const w = wpn.get(a.weapon());
+        if (a.scoped and w.zoom_fov > 0) return;
+
+        const fwd = r.fwd;
+        const right = m.rightFromYaw(view.yaw);
+        const up = right.cross(fwd).norm();
+        var drop: f32 = 0;
+        var tilt: f32 = 0;
+        if (a.reload_t > 0) {
+            const k = m.clamp((w.reload_time - a.reload_t) / w.reload_time, 0, 1);
+            drop = 0.1 * @sin(k * std.math.pi);
+            tilt = 0.6 * @sin(k * std.math.pi);
+        }
+        if (a.switch_t > 0) drop = a.switch_t * 0.45;
+        const kick = if (a.muzzle_t > 0) @as(f32, 0.035) else 0;
+        const bob_x = @sin(view.bob) * 0.01;
+        const bob_y = @abs(@cos(view.bob)) * 0.01;
+        const ads = a.scoped;
+        const pistol = w.slot == .secondary;
+        const side: f32 = if (ads) 0.0 else if (pistol) 0.13 else 0.15;
+        const down: f32 = if (ads) -0.105 else if (pistol) -0.15 else -0.165;
+        const ahead: f32 = if (pistol) 0.46 else 0.38;
+        const pos = view.eye
+            .add(right.scale(side + bob_x))
+            .add(up.scale(down - drop + bob_y))
+            .add(fwd.scale(ahead - kick));
+        const frame = Mat4.basis(right, up, fwd.scale(-1), pos)
+            .mul(Mat4.rotX(kick * 2.5 - drop * 1.5))
+            .mul(Mat4.rotZ(tilt))
+            .mul(Mat4.rotY(if (ads) @as(f32, 0) else -0.04));
+        const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
+        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent);
+        r.muzzles[view.viewer.?] = muzzle;
+        if (a.muzzle_t > 0) {
+            r.addLight(muzzle.add(fwd.scale(0.3)), .{ 10, 6.5, 2.8 }, 6);
+            // muzzle flash billboard drawn as part of the viewmodel pass
+            flashStar(&b, muzzle, fwd, right, up, 0.07 + 0.03 * @sin(view.time * 97), view.time);
+        }
+    }
+
+    fn buildFx(r: *Renderer, g: *const game.Game, view: View) void {
+        var b: mesh.Builder = .{ .verts = dyn_verts[130_000..], .idx = dyn_idx[260_000..] };
+        defer r.dyn_fx.upload(&b);
+        const cam = view.eye;
+
+        // muzzle flashes of visible operators
+        for (g.agents[0..g.num_agents], 0..) |*a, i| {
+            if (!a.alive or a.muzzle_t <= 0) continue;
+            if (view.viewer != null and view.viewer.? == i) continue;
+            const p = r.muzzles[i];
+            const to_cam = cam.sub(p).norm();
+            const right = to_cam.cross(.up).norm();
+            const up = right.cross(to_cam);
+            flashStar(&b, p, m.dirFromAngles(a.yaw, a.pitch), right, up, 0.12, view.time);
+        }
+
+        // tracers: tapered camera-facing ribbons
+        for (r.tracers[0..r.num_tracers]) |t| {
+            const alpha = t.t / 0.09;
+            const d = t.b.sub(t.a).norm();
+            const start = t.a.add(d.scale(if (t.player) @as(f32, 1.2) else 0.4));
+            const mid = start.add(t.b).scale(0.5);
+            const to_cam = cam.sub(mid).norm();
+            const side = d.cross(to_cam).norm().scale(0.011);
+            ribbon(&b, start, t.b, side, .{ 1, 0.78, 0.42 }, 0, 0.9 * alpha);
+        }
+
+        // sparks: streaks along velocity
+        for (r.sparks[0..r.num_sparks]) |s| {
+            const k = s.t / s.life;
+            const tail = s.p.sub(s.v.scale(0.025));
+            const to_cam = cam.sub(s.p).norm();
+            const dir = s.p.sub(tail);
+            const side = (if (dir.len() > 1e-4) dir.cross(to_cam).norm() else to_cam.cross(.up).norm()).scale(0.012);
+            ribbon(&b, tail, s.p, side, s.c, 0.2 * k, k);
+        }
+
+        // bursts: soft glowing discs
+        for (r.bursts[0..r.num_bursts]) |bu| {
+            const k = 1 - bu.t / bu.life;
+            switch (bu.kind) {
+                .explosion => {
+                    const rad = 1.5 + k * game.EXPLOSION_RADIUS * 0.9;
+                    disc(&b, bu.p.add(.{ .y = 1 }), cam, rad, .{ 1, 0.5, 0.15 }, (1 - k) * 0.9);
+                    disc(&b, bu.p.add(.{ .y = 1 }), cam, rad * 0.45, .{ 1, 0.85, 0.5 }, (1 - k) * (1 - k));
+                    r.addLight(bu.p.add(.{ .y = 2 }), .{ 40 * (1 - k), 18 * (1 - k), 5 * (1 - k) }, game.EXPLOSION_RADIUS * 1.5);
+                },
+                .flash => {
+                    const rad = 0.4 + k * 2.2;
+                    disc(&b, bu.p, cam, rad, .{ 1, 0.97, 0.88 }, (1 - k));
+                    r.addLight(bu.p, .{ 30 * (1 - k), 29 * (1 - k), 26 * (1 - k) }, 14);
+                },
+            }
+        }
+
+        // site hologram markers floating above each site
+        for ([_]u8{ 'A', 'B' }) |ch| {
+            var cells: [256]mapmod.Cell = undefined;
+            const n = mapmod.cellsOf(ch, &cells);
+            if (n == 0) continue;
+            var c: Vec3 = .zero;
+            for (cells[0..n]) |cl| c = c.add(mapmod.cellCenter(cl));
+            c = c.scale(1 / @as(f32, @floatFromInt(n)));
+            const col = if (ch == 'A') level.ACCENT_A else level.ACCENT_B;
+            const p = c.add(.{ .y = 4.2 + @sin(view.time * 1.3) * 0.08 });
+            const dist = p.sub(cam).len();
+            const fade = m.clamp((dist - 6) / 10, 0, 1) * 0.35;
+            if (fade > 0.01) siteGlyph(&b, p, cam, ch, col, fade);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // effect API (called from gameplay event handling)
+
+    pub fn addTracer(r: *Renderer, a: Vec3, b: Vec3, player: bool) void {
+        if (r.num_tracers >= r.tracers.len) return;
+        r.tracers[r.num_tracers] = .{ .a = a, .b = b, .t = 0.09, .player = player };
+        r.num_tracers += 1;
+    }
+
+    pub fn addSparks(r: *Renderer, p: Vec3, n: Vec3, count: usize, c: [3]f32, rng: std.Random) void {
+        for (0..count + count / 2) |_| {
+            if (r.num_sparks >= r.sparks.len) return;
+            const rv = Vec3{ .x = rng.float(f32) - 0.5, .y = rng.float(f32) - 0.5, .z = rng.float(f32) - 0.5 };
+            const life = 0.25 + rng.float(f32) * 0.4;
+            r.sparks[r.num_sparks] = .{ .p = p.add(n.scale(0.02)), .v = n.scale(2.5 + rng.float(f32) * 2).add(rv.scale(5)), .t = life, .life = life, .c = c };
+            r.num_sparks += 1;
+        }
+        r.addLight(p.add(n.scale(0.2)), .{ c[0] * 1.5, c[1] * 1.5, c[2] * 1.5 }, 1.5);
+    }
+
+    pub fn addBurst(r: *Renderer, p: Vec3, explosion: bool) void {
+        if (r.num_bursts >= r.bursts.len) return;
+        const life: f32 = if (explosion) 1.4 else 0.35;
+        r.bursts[r.num_bursts] = .{ .p = p, .t = life, .life = life, .kind = if (explosion) .explosion else .flash };
+        r.num_bursts += 1;
+    }
 };
+
+// ---------------------------------------------------------------------------
+// FX primitives (additive, unlit; vertex alpha drives intensity)
+
+fn fxVert(b: *mesh.Builder, p: Vec3, c: [3]f32, a: f32) u32 {
+    return b.vertex(p, .up, .{ .color = c, .material = .emissive, .alpha = m.clamp(a, 0, 1) });
+}
+
+fn ribbon(b: *mesh.Builder, from: Vec3, to: Vec3, side: Vec3, c: [3]f32, a0: f32, a1: f32) void {
+    if (b.nv + 4 > b.verts.len or b.ni + 6 > b.idx.len) return;
+    const v0 = fxVert(b, from.sub(side), c, a0);
+    const v1 = fxVert(b, from.add(side), c, a0);
+    const v2 = fxVert(b, to.add(side), c, a1);
+    const v3 = fxVert(b, to.sub(side), c, a1);
+    b.tri(v0, v1, v2);
+    b.tri(v0, v2, v3);
+}
+
+fn disc(b: *mesh.Builder, center: Vec3, cam: Vec3, radius: f32, c: [3]f32, a: f32) void {
+    const SEG = 20;
+    if (b.nv + SEG + 1 > b.verts.len or b.ni + SEG * 3 > b.idx.len) return;
+    const to_cam = cam.sub(center).norm();
+    const right = to_cam.cross(.up).norm();
+    const up = right.cross(to_cam);
+    const ci = fxVert(b, center, c, a);
+    const first: u32 = @intCast(b.nv);
+    for (0..SEG) |i| {
+        const th = @as(f32, @floatFromInt(i)) / SEG * std.math.tau;
+        _ = fxVert(b, center.add(right.scale(@cos(th) * radius)).add(up.scale(@sin(th) * radius)), c, 0);
+    }
+    for (0..SEG) |i| {
+        const k: u32 = @intCast(i);
+        b.tri(ci, first + k, first + (k + 1) % SEG);
+    }
+}
+
+fn flashStar(b: *mesh.Builder, p: Vec3, dir: Vec3, right: Vec3, up: Vec3, size: f32, time: f32) void {
+    const c = [3]f32{ 1, 0.72, 0.32 };
+    const rot = time * 31.0;
+    for (0..3) |i| {
+        const th = rot + @as(f32, @floatFromInt(i)) * std.math.pi / 3.0;
+        const ax = right.scale(@cos(th)).add(up.scale(@sin(th))).scale(size);
+        ribbon(b, p.sub(ax), p.add(ax), dir.scale(size * 0.25), c, 0.0, 0.0);
+        // make the centre bright: two half-ribbons meeting at the core
+        ribbon(b, p.sub(ax), p, dir.scale(size * 0.3), c, 0, 1);
+        ribbon(b, p, p.add(ax), dir.scale(size * 0.3), c, 1, 0);
+    }
+    ribbon(b, p, p.add(dir.scale(size * 2.5)), right.scale(size * 0.35), c, 1, 0);
+    disc(b, p, p.sub(dir), size * 0.8, .{ 1, 0.85, 0.55 }, 0.9);
+}
+
+/// Simple segmented glyph for site markers ('A' or 'B'), camera facing.
+fn siteGlyph(b: *mesh.Builder, p: Vec3, cam: Vec3, ch: u8, c: [3]f32, a: f32) void {
+    const to_cam = cam.sub(p).norm();
+    const right = to_cam.cross(.up).norm().scale(-1);
+    const up = Vec3.up;
+    const W: f32 = 0.42;
+    const Hh: f32 = 0.6;
+    const t: f32 = 0.06;
+    const segs_a = [_][4]f32{ .{ -1, -1, -0.3, 1 }, .{ -0.3, 1, 0.3, 1 }, .{ 0.3, 1, 1, -1 }, .{ -0.6, -0.1, 0.6, -0.1 } };
+    const segs_b = [_][4]f32{ .{ -0.8, -1, -0.8, 1 }, .{ -0.8, 1, 0.5, 1 }, .{ 0.5, 1, 0.8, 0.55 }, .{ 0.8, 0.55, 0.5, 0.05 }, .{ -0.8, 0.05, 0.55, 0.05 }, .{ 0.55, 0.05, 0.9, -0.45 }, .{ 0.9, -0.45, 0.55, -1 }, .{ 0.55, -1, -0.8, -1 } };
+    const segs: []const [4]f32 = if (ch == 'A') &segs_a else &segs_b;
+    for (segs) |s| {
+        const p0 = p.add(right.scale(s[0] * W)).add(up.scale(s[1] * Hh));
+        const p1 = p.add(right.scale(s[2] * W)).add(up.scale(s[3] * Hh));
+        const d = p1.sub(p0).norm();
+        const side = d.cross(to_cam).norm().scale(t);
+        ribbon(b, p0, p1, side, c, a, a);
+    }
+}

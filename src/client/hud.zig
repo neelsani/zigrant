@@ -43,6 +43,8 @@ pub const UiState = struct {
     difficulty: game.Difficulty = .normal,
 };
 
+const vf = @import("vfont.zig");
+
 var pip2d: sgl.Pipeline = .{};
 var W: f32 = 0;
 var H: f32 = 0;
@@ -71,13 +73,24 @@ fn rect(x: f32, y: f32, w: f32, h: f32, c: [4]f32) void {
 }
 
 fn text(x: f32, y: f32, c: [3]u8, comptime fmt: []const u8, args: anytype) void {
-    // drop shadow for readability on bright surfaces
-    sdtx.pos((x + TS) / (8 * TS), (y + TS) / (8 * TS));
-    sdtx.color4b(0, 0, 0, 200);
-    sdtx.print(fmt, args);
-    sdtx.pos(x / (8 * TS), y / (8 * TS));
-    sdtx.color3b(c[0], c[1], c[2]);
-    sdtx.print(fmt, args);
+    // geometric vector font, metrics matched to the 8px text grid
+    vf.print(x, y + 0.6 * TS, .{
+        .size = 6.6 * TS,
+        .weight = 0.78,
+        .tracking = 1.67,
+        .color = .{ @as(f32, @floatFromInt(c[0])) / 255, @as(f32, @floatFromInt(c[1])) / 255, @as(f32, @floatFromInt(c[2])) / 255, 1 },
+        .shadow = 0.6,
+    }, fmt, args);
+}
+
+fn rectH(x: f32, y: f32, w: f32, h: f32, left: [4]f32, right: [4]f32) void {
+    sgl.c4f(left[0], left[1], left[2], left[3]);
+    sgl.v2f(x, y);
+    sgl.c4f(right[0], right[1], right[2], right[3]);
+    sgl.v2f(x + w, y);
+    sgl.v2f(x + w, y + h);
+    sgl.c4f(left[0], left[1], left[2], left[3]);
+    sgl.v2f(x, y + h);
 }
 
 /// Width in pixels of `n` characters.
@@ -187,22 +200,37 @@ fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
 }
 
 fn drawTitle(ui: *UiState, status: []const u8) void {
-    rect(0, 0, W, H, .{ 0.06, 0.07, 0.1, 1 });
-    rect(0, H * 0.24, W, 4 * S, .{ 0.9, 0.35, 0.3, 1 });
-    textCentered(W * 0.5, H * 0.3, WHITE, "Z I G R A N T", .{});
-    textCentered(W * 0.5, H * 0.3 + 30 * S, GREY, "5v5 tactical shooter  -  plant or defuse the charge", .{});
+    // translucent side panel over the live 3D backdrop
+    const pw = W * 0.34;
+    const dark = [4]f32{ 0.03, 0.04, 0.06, 0.86 };
+    rectH(0, 0, pw, H, dark, .{ 0.03, 0.04, 0.06, 0.62 });
+    rectH(pw, 0, W * 0.16, H, .{ 0.03, 0.04, 0.06, 0.62 }, .{ 0.03, 0.04, 0.06, 0 });
+    const x = 56 * S;
+    rect(x, H * 0.22, 64 * S, 4 * S, .{ 0.95, 0.38, 0.32, 1 });
+    vf.draw(x, H * 0.25, .{ .size = 44 * S, .weight = 0.95, .tracking = 0.6 }, "ZIGRANT");
+    text(x, H * 0.25 + 56 * S, GREY, "5v5 tactical shooter", .{});
+    text(x, H * 0.25 + 76 * S, GREY, "plant or defuse the charge", .{});
     const lines = [_][]const u8{
-        "WASD move   SHIFT walk (silent)   CTRL crouch   SPACE jump",
-        "LMB fire   RMB aim/scope   R reload   1/2 weapons",
-        "B shop (buy phase)   Q Haze smoke   E Flare flash   C dash",
-        "F (hold) plant / defuse   G drop charge   TAB scores",
-        "ESC pause / release mouse",
+        "WASD     move",
+        "SHIFT    walk (silent)",
+        "CTRL     crouch",
+        "SPACE    jump",
+        "LMB/RMB  fire / aim",
+        "R        reload",
+        "1 2      weapons",
+        "B        shop (buy phase)",
+        "Q E C    smoke, flash, dash",
+        "F        plant / defuse",
+        "TAB      scores",
     };
-    for (lines, 0..) |l, i| textCentered(W * 0.5, H * 0.45 + @as(f32, @floatFromInt(i)) * 26 * S, WHITE, "{s}", .{l});
-    textCentered(W * 0.5, H * 0.75, GOLD, "Bot difficulty: < {s} >   (LEFT / RIGHT)", .{@tagName(ui.difficulty)});
+    for (lines, 0..) |l, i| text(x, H * 0.44 + @as(f32, @floatFromInt(i)) * 22 * S, .{ 215, 220, 228 }, "{s}", .{l});
+    text(x, H * 0.8, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
     if (status.len > 0) {
-        textCentered(W * 0.5, H * 0.8, GOLD, "{s}", .{status});
-    } else textCentered(W * 0.5, H * 0.8, TEAL, "CLICK TO PLAY  (local practice server)", .{});
+        text(x, H * 0.85, GOLD, "{s}", .{status});
+    } else {
+        rect(x - 8 * S, H * 0.85 - 10 * S, 300 * S, 36 * S, .{ 0.95, 0.38, 0.32, 0.92 });
+        vf.draw(x + 8 * S, H * 0.85 - 1 * S, .{ .size = 16 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, "CLICK TO PLAY");
+    }
 }
 
 fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {

@@ -43,6 +43,12 @@ pub fn build(b: *std.Build) !void {
         .output = "shader.zig",
         .slang = .{ .glsl410 = true, .metal_macos = true, .hlsl5 = true },
     });
+    const mod_post = try sokol.shdc.createModule(b, "post_shader", mod_sokol, .{
+        .shdc_dep = dep_sokol.builder.dependency("shdc", .{}),
+        .input = "src/client/shaders/post.glsl",
+        .output = "post_shader.zig",
+        .slang = .{ .glsl410 = true, .metal_macos = true, .hlsl5 = true },
+    });
     const client_exe = b.addExecutable(.{
         .name = "zigrant",
         .root_module = b.createModule(.{
@@ -52,6 +58,7 @@ pub fn build(b: *std.Build) !void {
             .imports = &.{
                 .{ .name = "sokol", .module = mod_sokol },
                 .{ .name = "shader", .module = mod_shd },
+                .{ .name = "post_shader", .module = mod_post },
                 .{ .name = "shared", .module = mod_shared },
                 .{ .name = "server", .module = mod_server_lib },
             },

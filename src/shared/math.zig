@@ -98,6 +98,36 @@ pub const Mat4 = extern struct {
         return r;
     }
 
+    /// Perspective projection. `zero_one` = clip depth in [0,1] (Metal/D3D),
+    /// otherwise [-1,1] (OpenGL).
+    pub fn perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32, zero_one: bool) Mat4 {
+        if (!zero_one) return persp(fovy_deg, aspect, near, far);
+        const t = @tan(fovy_deg * std.math.pi / 360.0);
+        var r: Mat4 = .{ .m = @splat(0) };
+        r.m[0] = 1.0 / (t * aspect);
+        r.m[5] = 1.0 / t;
+        r.m[10] = far / (near - far);
+        r.m[11] = -1.0;
+        r.m[14] = (far * near) / (near - far);
+        return r;
+    }
+
+    pub fn ortho(l: f32, r_: f32, b: f32, t: f32, n: f32, f: f32, zero_one: bool) Mat4 {
+        var r: Mat4 = identity;
+        r.m[0] = 2 / (r_ - l);
+        r.m[5] = 2 / (t - b);
+        r.m[12] = -(r_ + l) / (r_ - l);
+        r.m[13] = -(t + b) / (t - b);
+        if (zero_one) {
+            r.m[10] = -1 / (f - n);
+            r.m[14] = -n / (f - n);
+        } else {
+            r.m[10] = -2 / (f - n);
+            r.m[14] = -(f + n) / (f - n);
+        }
+        return r;
+    }
+
     pub fn lookat(eye: Vec3, center: Vec3, up: Vec3) Mat4 {
         const f = center.sub(eye).norm();
         const s = f.cross(up).norm();
