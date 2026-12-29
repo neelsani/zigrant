@@ -1,0 +1,13 @@
+.{
+    .name = .zigrant,
+    .version = "0.1.0",
+    .fingerprint = 0xf5a89fd840f8634e,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+    .dependencies = .{
+        .sokol = .{
+            .url = "git+https://github.com/floooh/sokol-zig#ae2c3fa1cfb27acf244ad8b5d1738f90054f00f8",
+            .hash = "sokol-0.1.0-pb1HK5yLRAB9Bl5BlEJ7t8ZEQc0y2FaJIEWsV3KFeV2O",
+        },
+    },
+}
