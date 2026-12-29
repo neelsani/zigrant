@@ -269,6 +269,23 @@ fn saveSettings() void {
     _ = fwrite(s.ptr, 1, s.len, f);
 }
 
+const FpsState = struct { acc: f32 = 0, n: u32 = 0, fps: f32 = 0, ms: f32 = 0 };
+var fps_state: FpsState = .{};
+
+/// Averages over ~0.25 s so the readout is stable but responsive.
+fn fpsUpdate(dt: f32) *const FpsState {
+    fps_state.acc += dt;
+    fps_state.n += 1;
+    if (fps_state.acc >= 0.25) {
+        const avg = fps_state.acc / @as(f32, @floatFromInt(fps_state.n));
+        fps_state.fps = 1 / avg;
+        fps_state.ms = avg * 1000;
+        fps_state.acc = 0;
+        fps_state.n = 0;
+    }
+    return &fps_state;
+}
+
 /// Logs average frame time every few seconds when ZIGRANT_PERF is set.
 fn perfSample(dt: f32) void {
     const S = struct {
@@ -622,6 +639,8 @@ export fn frame() void {
         .message = state.msg_buf[0..state.msg_len],
         .message_t = state.msg_t,
         .ping_ms = 0,
+        .fps = fpsUpdate(dt).fps,
+        .frame_ms = fps_state.ms,
         .status = state.status_buf[0..state.status_len],
     };
     var world: *const game.Game = &state.title_world;

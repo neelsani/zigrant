@@ -27,6 +27,8 @@ pub const View = struct {
     message: []const u8,
     message_t: f32,
     ping_ms: f32,
+    fps: f32 = 0,
+    frame_ms: f32 = 0,
     status: []const u8,
 };
 
@@ -142,6 +144,9 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
 
     const p = &g.agents[view.me];
     const view_agent = &g.agents[view.spectate];
+
+    // FPS counter (top right, always on)
+    text(W - tw(20) - 10 * S, 8 * S, .{ 150, 230, 150 }, "{d:>4.0} FPS {d:>5.2}MS", .{ view.fps, view.frame_ms });
 
     if (!ui.started or view.status.len > 0) {
         drawTitle(ui, view.status);
@@ -394,7 +399,7 @@ fn drawMinimap(g: *const game.Game, view: *const View) void {
 
 fn drawFeed(g: *const game.Game, view: *const View) void {
     const pt = g.agents[view.me].team;
-    var y = 14 * S;
+    var y = 40 * S; // below the FPS counter
     for (view.feed) |f| {
         const k = &g.agents[f.killer];
         const v = &g.agents[f.victim];
