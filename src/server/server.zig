@@ -58,6 +58,8 @@ pub const Options = struct {
     local_only: bool = false,
     difficulty: game.Difficulty = .normal,
     seed: u64 = 0,
+    /// practice rules (instant restarts, max credits); local practice only
+    practice: bool = false,
 };
 
 pub const Server = struct {
@@ -77,6 +79,10 @@ pub const Server = struct {
             .sock = try udp.Socket.open(io, addr),
             .g = game.Game.init(opts.seed, opts.difficulty),
         };
+        if (opts.practice) {
+            s.g.practice = true;
+            s.g.restartMatch(); // re-run round setup with practice rules
+        }
         for (s.g.agents[0..s.g.num_agents], 0..) |a, i| {
             s.default_names[i] = a.name_buf;
             s.default_name_lens[i] = a.name_len;

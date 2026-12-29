@@ -123,6 +123,7 @@ fn startSession() void {
         state.local.start(.{
             .port = 0,
             .difficulty = state.ui.difficulty,
+            .practice = true,
             .seed = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(state.io))))),
         }) catch |e| {
             setStatus("Failed to start local server: {s}", .{@errorName(e)});
@@ -450,6 +451,7 @@ fn buildCmd() game.Cmd {
     cmd.smoke = keyPressed(.Q);
     cmd.flash = keyPressed(.E);
     cmd.dash = keyPressed(.C);
+    if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
 
     const shop_open = state.ui.buy_open and g.phase == .buy;
     if (shop_open) {
@@ -641,6 +643,7 @@ export fn frame() void {
         .ping_ms = 0,
         .fps = fpsUpdate(dt).fps,
         .frame_ms = fps_state.ms,
+        .practice = state.mode == .practice,
         .status = state.status_buf[0..state.status_len],
     };
     var world: *const game.Game = &state.title_world;

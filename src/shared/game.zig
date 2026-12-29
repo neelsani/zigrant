@@ -43,6 +43,10 @@ pub const CHARGE_TIME: f32 = 40;
 pub const PLANT_TIME: f32 = 4;
 pub const DEFUSE_TIME: f32 = 7;
 pub const END_TIME: f32 = 5;
+pub const PRACTICE_BUY_TIME: f32 = 8;
+pub const PRACTICE_END_TIME: f32 = 1.5;
+/// time to see what killed you before the practice round restarts
+pub const PRACTICE_RESPAWN_DELAY: f32 = 1.2;
 pub const MAX_CREDITS: u32 = 9000;
 
 pub const RUN_SPEED: f32 = 6.75;
@@ -79,6 +83,8 @@ pub const Cmd = struct {
     smoke: bool = false,
     flash: bool = false,
     dash: bool = false,
+    /// practice only: skip the buy phase, or restart the round
+    restart: bool = false,
     switch_slot: ?Slot = null,
     /// index into `weapons.shop`
     buy: ?u8 = null,
@@ -484,6 +490,12 @@ pub const Game = struct {
 
     rng: std.Random.DefaultPrng,
 
+    /// Practice rules: humans have max credits and keep their loadout, the
+    /// round restarts shortly after a human dies, short end/buy phases, and
+    /// a human can skip the buy phase or restart the round at will.
+    practice: bool = false,
+    practice_restart_t: f32 = 0,
+
     pub fn init(seed: u64, difficulty: Difficulty) Game {
         var g: Game = .{ .map = Map.init(), .rng = .init(seed), .difficulty = difficulty };
         const names = [_][]const u8{ "Kestrel", "Moth", "Basalt", "Juniper", "Wren", "Vex", "Cinder", "Halcyon", "Rook", "Sable" };
@@ -542,7 +554,18 @@ pub const Game = struct {
 
     fn startRound(g: *Game, reset_loadout: bool) void {
         g.phase = .buy;
-        g.phase_t = BUY_TIME;
+        g.phase_t = if (g.practice) PRACTICE_BUY_TIME else BUY_TIME;
+        g.practice_restart_t = 0;
+        // practice: humans keep their loadout through deaths and restarts
+        const Loadout = struct { primary: ?WeaponId, secondary: WeaponId, armor: f32, smokes: u8, flashes: u8 };
+        var keep: [MAX_AGENTS]?Loadout = @splat(null);
+        if (g.practice) for (g.agents[0..g.num_agents], 0..) |*a, i| {
+            if (a.controller == .human) {
+                keep[i] = .{ .primary = a.primary, .secondary = a.secondary, .armor = a.armor, .smokes = a.smokes, .flashes = a.flashes };
+                a.alive = true; // avoids the dead-agent loadout reset below
+                a.credits = MAX_CREDITS;
+            }
+        };
         g.num_smokes = 0;
         g.num_projectiles = 0;
         g.planted_this_round = false;
@@ -565,6 +588,13 @@ pub const Game = struct {
                 a.armor = 0;
                 a.smokes = 0;
                 a.flashes = 0;
+            }
+            if (keep[i]) |k| {
+                a.primary = k.primary;
+                a.secondary = k.secondary;
+                a.armor = k.armor;
+                a.smokes = k.smokes;
+                a.flashes = k.flashes;
             }
             a.alive = true;
             a.hp = 100;
@@ -635,7 +665,7 @@ pub const Game = struct {
         }
         g.last_winner = ws;
         g.phase = .round_end;
-        g.phase_t = END_TIME;
+        g.phase_t = if (g.practice) PRACTICE_END_TIME else END_TIME;
         g.emit(.{ .kind = .round_end, .extra = @intFromEnum(winner), .extra2 = @intFromEnum(reason) });
     }
 
@@ -659,6 +689,11 @@ pub const Game = struct {
         g.startRound(reset);
     }
 
+    /// Practice: restart the current round immediately (score unchanged).
+    pub fn practiceRestart(g: *Game) void {
+        g.startRound(false);
+    }
+
     /// Restart the whole match (keeps controllers and names).
     pub fn restartMatch(g: *Game) void {
         g.round = 1;
@@ -680,6 +715,31 @@ pub const Game = struct {
     pub fn update(g: *Game, dt: f32, cmds: *const [MAX_AGENTS]Cmd) void {
         g.tick +%= 1;
         g.time += dt;
+
+        if (g.practice) {
+            for (g.agents[0..g.num_agents], 0..) |a, i| {
+                if (a.controller != .human or !cmds[i].restart) continue;
+                if (g.phase == .buy) {
+                    g.phase_t = 0; // start the action now
+                } else if (g.phase != .match_end) {
+                    g.practiceRestart();
+                    return;
+                }
+            }
+            // a dead human restarts the round shortly instead of spectating
+            const live_round = g.phase == .action or g.phase == .planted;
+            var human_dead = false;
+            for (g.agents[0..g.num_agents]) |a| {
+                if (a.controller == .human and !a.alive) human_dead = true;
+            }
+            if (live_round and human_dead) {
+                g.practice_restart_t += dt;
+                if (g.practice_restart_t >= PRACTICE_RESPAWN_DELAY) {
+                    g.practiceRestart();
+                    return;
+                }
+            }
+        }
 
         g.phase_t -= dt;
         switch (g.phase) {
@@ -1224,4 +1284,31 @@ test "stepAgent is deterministic" {
         try std.testing.expectEqual(oa.shot != null, ob.shot != null);
     }
     try std.testing.expectEqual(a.pos, b.pos);
+}
+
+test "practice: death restarts the round, loadout kept, restart cmd" {
+    var g = Game.init(7, .normal);
+    g.practice = true;
+    g.agents[0].controller = .human;
+    g.restartMatch();
+    try std.testing.expectEqual(MAX_CREDITS, g.agents[0].credits);
+    var cmds: [MAX_AGENTS]Cmd = @splat(.{});
+
+    // restart during buy skips straight to action
+    cmds[0].restart = true;
+    g.update(TICK_DT, &cmds);
+    cmds[0].restart = false;
+    g.update(TICK_DT, &cmds);
+    try std.testing.expectEqual(Phase.action, g.phase);
+
+    // die with a bought rifle: comes back quickly with it, round number unchanged
+    g.agents[0].primary = .warden;
+    const round = g.round;
+    g.killAgent(0, 5, .warden, false);
+    var t: u32 = 0;
+    while (!g.agents[0].alive and t < TICK_RATE * 3) : (t += 1) g.update(TICK_DT, &cmds);
+    try std.testing.expect(g.agents[0].alive);
+    try std.testing.expect(t < TICK_RATE * 2);
+    try std.testing.expectEqual(round, g.round);
+    try std.testing.expectEqual(@as(?wpn.WeaponId, .warden), g.agents[0].primary);
 }

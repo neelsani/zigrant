@@ -28,6 +28,7 @@ pub const View = struct {
     message_t: f32,
     ping_ms: f32,
     fps: f32 = 0,
+    practice: bool = false,
     frame_ms: f32 = 0,
     status: []const u8,
 };
@@ -177,7 +178,15 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         textCentered(W * 0.5, H * 0.3, GOLD, "{s}", .{view.message});
     }
 
-    if (!p.alive and g.phase != .match_end) {
+    if (view.practice) {
+        if (!p.alive and g.phase != .match_end) {
+            textCentered(W * 0.5, H - 150 * S, WHITE, "RESTARTING...   (ENTER NOW)", .{});
+        } else if (g.phase == .buy) {
+            textCentered(W * 0.5, H - 150 * S, GREY, "ENTER TO SKIP BUY PHASE", .{});
+        } else {
+            text(10 * S, H - 24 * S, GREY, "ENTER  RESTART ROUND", .{});
+        }
+    } else if (!p.alive and g.phase != .match_end) {
         textCentered(W * 0.5, H - 150 * S, GREY, "SPECTATING {s}  (click to cycle)", .{g.agents[view.spectate].name()});
     }
     text(W - tw(12) - 10 * S, H - 100 * S, GREY, "{d:>4.0} ms", .{view.ping_ms});
