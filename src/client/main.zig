@@ -29,8 +29,11 @@ const NetClient = @import("net_client.zig").NetClient;
 
 const Vec3 = m.Vec3;
 
-const BASE_HFOV: f32 = 100;
-const BASE_SENS: f32 = 0.0022;
+/// Aim model chosen so muscle memory transfers between games that use the
+/// common 0.07 deg/count yaw scale and a fixed 103 deg horizontal FOV:
+/// the same sensitivity number + mouse DPI gives the same cm/360.
+const BASE_HFOV: f32 = 103;
+const YAW_DEG_PER_COUNT: f32 = 0.07;
 
 const Mode = enum { title, practice, remote };
 
@@ -52,6 +55,8 @@ const state = struct {
     var ui: hud.UiState = .{};
     var pass_action: sg.PassAction = .{};
     var perf: bool = false;
+    var debug_input: bool = false;
+    var sens_from_cli: bool = false;
     var renderer_ready = false;
     /// placeholder world for the title screen
     var title_world: game.Game = undefined;
@@ -61,6 +66,8 @@ const state = struct {
     var mouse_l = false;
     var mouse_r = false;
     var mouse_l_pressed = false;
+    /// a click that hasn't reached a sim tick yet (fast taps press+release in one frame)
+    var fire_latch = false;
     var mouse_dx: f32 = 0;
     var mouse_dy: f32 = 0;
 
@@ -219,6 +226,47 @@ fn setupTitleLineup(g: *game.Game) void {
             a.slot = .primary;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// settings persistence: ~/.zigrant_settings ("sens 0.40\nscoped 1.00\n")
+
+const FILE = opaque {};
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
+extern "c" fn fclose(f: *FILE) c_int;
+extern "c" fn fread(ptr: [*]u8, size: usize, n: usize, f: *FILE) usize;
+extern "c" fn fwrite(ptr: [*]const u8, size: usize, n: usize, f: *FILE) usize;
+
+fn settingsPath(buf: []u8) ?[*:0]const u8 {
+    const home = getenv("HOME") orelse getenv("USERPROFILE") orelse return null;
+    const p = std.fmt.bufPrint(buf, "{s}/.zigrant_settings\x00", .{std.mem.span(home)}) catch return null;
+    return @ptrCast(p.ptr);
+}
+
+fn loadSettings() void {
+    var pb: [512]u8 = undefined;
+    const path = settingsPath(&pb) orelse return;
+    const f = fopen(path, "rb") orelse return;
+    defer _ = fclose(f);
+    var buf: [256]u8 = undefined;
+    const n = fread(&buf, 1, buf.len, f);
+    var it = std.mem.tokenizeAny(u8, buf[0..n], " \r\n");
+    while (it.next()) |k| {
+        const v = it.next() orelse break;
+        const x = std.fmt.parseFloat(f32, v) catch continue;
+        if (std.mem.eql(u8, k, "sens")) state.ui.sensitivity = m.clamp(x, 0.01, 10);
+        if (std.mem.eql(u8, k, "scoped")) state.ui.scoped_mult = m.clamp(x, 0.01, 3);
+    }
+}
+
+fn saveSettings() void {
+    var pb: [512]u8 = undefined;
+    const path = settingsPath(&pb) orelse return;
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\n", .{ state.ui.sensitivity, state.ui.scoped_mult }) catch return;
+    const f = fopen(path, "wb") orelse return;
+    defer _ = fclose(f);
+    _ = fwrite(s.ptr, 1, s.len, f);
 }
 
 /// Logs average frame time every few seconds when ZIGRANT_PERF is set.
@@ -393,8 +441,9 @@ fn buildCmd() game.Cmd {
             if (keyPressed(d) and i < wpn.shop.len) cmd.buy = @intCast(i);
         }
     } else {
-        cmd.fire = state.mouse_l;
-        cmd.scope = state.mouse_r;
+        // trackpad-friendly alternatives: J fires, K aims/scopes
+        cmd.fire = state.mouse_l or state.fire_latch or key(.J);
+        cmd.scope = state.mouse_r or key(.K);
         if (keyPressed(._1)) cmd.switch_slot = .primary;
         if (keyPressed(._2)) cmd.switch_slot = .secondary;
     }
@@ -445,8 +494,26 @@ export fn frame() void {
         };
     }
     if (ui.paused) {
-        if (keyPressed(.MINUS)) ui.sensitivity = @max(0.1, ui.sensitivity - 0.1);
-        if (keyPressed(.EQUAL)) ui.sensitivity = @min(5, ui.sensitivity + 0.1);
+        const big = key(.LEFT_SHIFT) or key(.RIGHT_SHIFT);
+        const step: f32 = if (big) 0.1 else 0.01;
+        var changed = false;
+        if (keyPressed(.MINUS)) {
+            ui.sensitivity = @max(0.01, ui.sensitivity - step);
+            changed = true;
+        }
+        if (keyPressed(.EQUAL)) {
+            ui.sensitivity = @min(10, ui.sensitivity + step);
+            changed = true;
+        }
+        if (keyPressed(.COMMA)) {
+            ui.scoped_mult = @max(0.01, ui.scoped_mult - step);
+            changed = true;
+        }
+        if (keyPressed(.PERIOD)) {
+            ui.scoped_mult = @min(3, ui.scoped_mult + step);
+            changed = true;
+        }
+        if (changed) saveSettings();
         if (keyPressed(.Q)) sapp.requestQuit();
     }
 
@@ -473,9 +540,16 @@ export fn frame() void {
         // mouse look (applied every frame for responsiveness)
         if (!ui.paused and net.have_snapshot) {
             const w = wpn.get(me.weapon());
+            // scoped: scale by the zoom (tan ratio of the FOVs) times the
+            // scoped multiplier, so 1.0 keeps the same feel at the crosshair
             var zoom: f32 = 1;
-            if (me.scoped) zoom = if (w.zoom_fov > 0) w.zoom_fov / 70.0 else 0.85;
-            const sens = BASE_SENS * ui.sensitivity * zoom;
+            if (me.scoped) {
+                const aspect = sapp.widthf() / sapp.heightf();
+                const base_v = 2 * std.math.atan(@tan(BASE_HFOV * std.math.pi / 360.0) / aspect);
+                const zoom_v = if (w.zoom_fov > 0) w.zoom_fov * std.math.pi / 180.0 else base_v * 0.85;
+                zoom = @tan(zoom_v * 0.5) / @tan(base_v * 0.5) * ui.scoped_mult;
+            }
+            const sens = YAW_DEG_PER_COUNT * std.math.pi / 180.0 * ui.sensitivity * zoom;
             state.yaw = m.wrapAngle(state.yaw + state.mouse_dx * sens);
             state.pitch = m.clamp(state.pitch - state.mouse_dy * sens, -1.5, 1.5);
         }
@@ -490,6 +564,7 @@ export fn frame() void {
         const n = net.ticksDue(frame_dt);
         for (0..n) |_| {
             const out = net.tick(buildCmd());
+            state.fire_latch = false;
             clearEdges(); // one-shot inputs go into the first tick only
             if (out.shot) |s| predictedShot(s);
             if (out.reload_started) audio.play(.reload, 0.5, 0);
@@ -634,15 +709,19 @@ export fn event(ev: [*c]const sapp.Event) void {
                 sapp.lockMouse(true);
                 return;
             }
-            if (ui.paused or !sapp.mouseLocked()) {
+            if (ui.paused) {
                 ui.paused = false;
                 sapp.lockMouse(true);
                 return;
             }
+            // re-lock if the OS dropped the lock, but still treat it as a shot
+            if (!sapp.mouseLocked()) sapp.lockMouse(true);
+            if (state.debug_input) std.log.info("mouse down: button={s} locked={}", .{ @tagName(e.mouse_button), sapp.mouseLocked() });
             switch (e.mouse_button) {
                 .LEFT => {
                     state.mouse_l = true;
                     state.mouse_l_pressed = true;
+                    state.fire_latch = true;
                 },
                 .RIGHT => state.mouse_r = true,
                 else => {},
@@ -679,6 +758,7 @@ export fn cleanup() void {
 pub fn main(init_: std.process.Init) !void {
     state.io = init_.io;
     const arena = init_.arena.allocator();
+    loadSettings();
     const args = try init_.minimal.args.toSlice(arena);
     const default_name = "Player";
     @memcpy(state.name_buf[0..default_name.len], default_name);
@@ -696,18 +776,27 @@ pub fn main(init_: std.process.Init) !void {
             i += 1;
             state.name_len = @min(args[i].len, state.name_buf.len);
             @memcpy(state.name_buf[0..state.name_len], args[i][0..state.name_len]);
+        } else if (std.mem.eql(u8, a, "--sens") and i + 1 < args.len) {
+            i += 1;
+            state.ui.sensitivity = m.clamp(std.fmt.parseFloat(f32, args[i]) catch state.ui.sensitivity, 0.01, 10);
+            state.sens_from_cli = true;
+        } else if (std.mem.eql(u8, a, "--scoped-sens") and i + 1 < args.len) {
+            i += 1;
+            state.ui.scoped_mult = m.clamp(std.fmt.parseFloat(f32, args[i]) catch state.ui.scoped_mult, 0.01, 3);
+            state.sens_from_cli = true;
         } else if (std.mem.eql(u8, a, "--practice")) {
             state.autostart = true;
         } else if (std.mem.eql(u8, a, "--autopilot")) {
             state.autopilot = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("usage: zigrant [--connect host[:port]] [--name NAME] [--practice] [--autopilot]\n", .{});
+            std.debug.print("usage: zigrant [--connect host[:port]] [--name NAME] [--practice] [--autopilot] [--sens S] [--scoped-sens M]\n", .{});
             return;
         }
     }
     if (getenv("ZIGRANT_AUTOSTART") != null) state.autostart = true;
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
+    if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
 
     sapp.run(.{
         .init_cb = init,

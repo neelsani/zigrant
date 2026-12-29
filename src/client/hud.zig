@@ -39,7 +39,9 @@ pub const UiState = struct {
     hitmarker_head: bool = false,
     damage_t: f32 = 0,
     last_hp: f32 = 100,
-    sensitivity: f32 = 1.0,
+    /// yaw = 0.07 deg per mouse count x sensitivity
+    sensitivity: f32 = 0.4,
+    scoped_mult: f32 = 1.0,
     difficulty: game.Difficulty = .normal,
 };
 
@@ -182,7 +184,10 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     if (ui.paused) {
         rect(0, 0, W, H, .{ 0, 0, 0, 0.55 });
         textCentered(W * 0.5, H * 0.42, WHITE, "PAUSED", .{});
-        textCentered(W * 0.5, H * 0.42 + 30 * S, GREY, "Click to resume   -   Sensitivity {d:.2} (- / =)   -   Q to quit", .{ui.sensitivity});
+        textCentered(W * 0.5, H * 0.42 + 30 * S, WHITE, "SENSITIVITY {d:.3}   (- / =,  SHIFT x10)", .{ui.sensitivity});
+        textCentered(W * 0.5, H * 0.42 + 56 * S, WHITE, "SCOPED MULTIPLIER {d:.3}   (, / .)", .{ui.scoped_mult});
+        textCentered(W * 0.5, H * 0.42 + 82 * S, GREY, "0.07 DEG PER COUNT   -   103 DEG HORIZONTAL FOV", .{});
+        textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO QUIT", .{});
     }
 
     // flash overlay last so it covers everything
@@ -215,7 +220,7 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
         "SHIFT    walk (silent)",
         "CTRL     crouch",
         "SPACE    jump",
-        "LMB/RMB  fire / aim",
+        "LMB/RMB  fire / aim  (or J/K)",
         "R        reload",
         "1 2      weapons",
         "B        shop (buy phase)",
