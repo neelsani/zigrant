@@ -49,6 +49,7 @@ pub fn build(b: *std.Build) !void {
         .output = "post_shader.zig",
         .slang = .{ .glsl410 = true, .metal_macos = true, .hlsl5 = true },
     });
+    const mod_assets = b.createModule(.{ .root_source_file = b.path("assets/assets.zig") });
     const client_exe = b.addExecutable(.{
         .name = "zigrant",
         .root_module = b.createModule(.{
@@ -59,11 +60,15 @@ pub fn build(b: *std.Build) !void {
                 .{ .name = "sokol", .module = mod_sokol },
                 .{ .name = "shader", .module = mod_shd },
                 .{ .name = "post_shader", .module = mod_post },
+                .{ .name = "assets", .module = mod_assets },
                 .{ .name = "shared", .module = mod_shared },
                 .{ .name = "server", .module = mod_server_lib },
             },
         }),
     });
+    client_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb/stb_image_impl.c"), .flags = &.{"-O2"} });
+    client_exe.root_module.addIncludePath(b.path("third_party/stb"));
+    client_exe.root_module.link_libc = true;
     b.installArtifact(client_exe);
 
     const run_client = b.addRunArtifact(client_exe);

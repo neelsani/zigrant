@@ -1,0 +1,20 @@
+//! Embedded game assets. See CREDITS.md for sources and licenses.
+pub const mannequin_glb = @embedFile("characters/mannequin.glb");
+
+pub const Material = struct {
+    albedo: []const u8,
+    normal: []const u8,
+    rough: []const u8,
+    /// real-world size of one texture repeat, metres
+    size_m: f32,
+};
+
+/// Layers of the world material texture arrays, in shader layer order:
+/// plaster, tiles, wood, metal, concrete.
+pub const materials = [_]Material{
+    .{ .albedo = @embedFile("textures/white_plaster_rough_01_Diffuse.jpg"), .normal = @embedFile("textures/white_plaster_rough_01_nor_gl.jpg"), .rough = @embedFile("textures/white_plaster_rough_01_Rough.jpg"), .size_m = 1.6 }, // plaster
+    .{ .albedo = @embedFile("textures/stone_tiles_Diffuse.jpg"), .normal = @embedFile("textures/stone_tiles_nor_gl.jpg"), .rough = @embedFile("textures/stone_tiles_Rough.jpg"), .size_m = 3.17 }, // tiles
+    .{ .albedo = @embedFile("textures/brown_planks_03_Diffuse.jpg"), .normal = @embedFile("textures/brown_planks_03_nor_gl.jpg"), .rough = @embedFile("textures/brown_planks_03_Rough.jpg"), .size_m = 1.0 }, // wood
+    .{ .albedo = @embedFile("textures/corrugated_iron_02_Diffuse.jpg"), .normal = @embedFile("textures/corrugated_iron_02_nor_gl.jpg"), .rough = @embedFile("textures/corrugated_iron_02_Rough.jpg"), .size_m = 2.7 }, // metal
+    .{ .albedo = @embedFile("textures/square_concrete_pavers_Diffuse.jpg"), .normal = @embedFile("textures/square_concrete_pavers_nor_gl.jpg"), .rough = @embedFile("textures/square_concrete_pavers_Rough.jpg"), .size_m = 1.8 }, // concrete
+};

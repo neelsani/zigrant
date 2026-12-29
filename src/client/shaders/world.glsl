@@ -102,7 +102,12 @@ layout(binding = 1) uniform fs_params {
     vec4 shadow_cfg;   // x GL depth, y origin top-left, z texel, w bias
     vec4 light_pos[8]; // xyz position, w radius (0 = off)
     vec4 light_col[8];
+    vec4 tex_scale[2]; // 1 / metres per repeat, per material layer
 };
+
+layout(binding = 1) uniform texture2DArray mat_albedo;
+layout(binding = 2) uniform texture2DArray mat_normal;
+layout(binding = 1) uniform sampler mat_smp;
 
 layout(binding = 0) uniform texture2D shadow_map;
 layout(binding = 0) uniform sampler shadow_smp;
@@ -193,8 +198,37 @@ void main() {
         return;
     }
 
-    // --- material detail (albedo / roughness)
-    if (id == 0) { // plaster
+    // --- scanned PBR materials (planar mapped)
+    int layer = id == 0 ? 0 : id == 1 ? 1 : id == 2 ? 2 : id == 3 ? 3 : id == 8 ? 4 : -1;
+    if (layer >= 0) {
+        vec4 s0 = tex_scale[0];
+        float sc = layer == 0 ? s0.x : layer == 1 ? s0.y : layer == 2 ? s0.z : layer == 3 ? s0.w : tex_scale[1].x;
+        vec3 an = abs(gn);
+        vec2 tuv;
+        vec3 T;
+        vec3 B;
+        if (an.y > 0.5) { tuv = p.xz; T = vec3(1.0, 0.0, 0.0); B = vec3(0.0, 0.0, 1.0); }
+        else if (an.x > 0.5) { tuv = vec2(p.z * sign(gn.x), p.y); T = vec3(0.0, 0.0, sign(gn.x)); B = vec3(0.0, 1.0, 0.0); }
+        else { tuv = vec2(-p.x * sign(gn.z), p.y); T = vec3(-sign(gn.z), 0.0, 0.0); B = vec3(0.0, 1.0, 0.0); }
+        // break up repetition: per-object offset from the vertex colour seed
+        vec3 tc = vec3(tuv * sc, float(layer));
+        vec4 alb = texture(sampler2DArray(mat_albedo, mat_smp), tc);
+        vec4 nr = texture(sampler2DArray(mat_normal, mat_smp), tc);
+        base *= alb.rgb * 2.0;
+        rough = clamp(mix(rough, nr.a, 0.85), 0.08, 1.0);
+        vec3 tn = nr.xyz * 2.0 - 1.0;
+        tn.y = -tn.y; // image rows run top-down
+        n = normalize(T * tn.x + B * tn.y + gn * max(tn.z, 0.2));
+        if (id == 0) base *= mix(0.72, 1.0, smoothstep(0.0, 1.3, p.y)); // grime near the ground
+        if (id == 3) metal = 0.45;
+    } else if (id == 7) {
+        emissive = base * misc.y;
+    } else if (id == 5) { // cloth
+        base *= 0.94 + 0.08 * vnoise(uv * 60.0);
+    }
+
+    // --- legacy procedural detail (kept for untextured fallbacks)
+    if (false) { // plaster
         float big = fbm(uv * 0.35);
         base *= 0.86 + 0.22 * big;
         base *= mix(0.78, 1.0, smoothstep(0.0, 1.4, p.y)); // grime near the ground
@@ -232,8 +266,8 @@ void main() {
         base *= 0.94 + 0.08 * vnoise(uv * 60.0);
     }
 
-    // --- procedural bump
-    if (id <= 3 || id == 8) {
+    // --- procedural bump (disabled: textured materials carry normal maps)
+    if (false) {
         vec3 t = abs(gn.y) > 0.5 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), gn));
         vec3 b = cross(gn, t);
         float e = 0.01;

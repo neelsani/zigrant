@@ -14,6 +14,10 @@ const shared = @import("shared");
 const mesh = @import("gfx/mesh.zig");
 const level = @import("gfx/level.zig");
 const models = @import("gfx/models.zig");
+const gltf = @import("gfx/gltf.zig");
+const character = @import("gfx/character.zig");
+const assets = @import("assets");
+const textures = @import("gfx/textures.zig");
 const m = shared.math;
 const mapmod = shared.map;
 const game = shared.game;
@@ -97,6 +101,8 @@ const Burst = struct { p: Vec3, t: f32, life: f32, kind: enum { explosion, flash
 const Light = struct { p: Vec3, c: [3]f32, r: f32 };
 
 var dyn_verts: [160_000]mesh.Vertex = undefined;
+var skin_verts: [game.MAX_AGENTS * 9000]mesh.Vertex = undefined;
+var rig_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 var dyn_idx: [320_000]u32 = undefined;
 
 pub const Renderer = struct {
@@ -118,6 +124,7 @@ pub const Renderer = struct {
     shadow_tex: sg.View = .{},
     shadow_smp: sg.Sampler = .{},
     lin_smp: sg.Sampler = .{},
+    mats: textures.Arrays = undefined,
 
     rt: RenderTarget = .{},
     bloom: [BLOOM_LEVELS]BloomLevel = @splat(.{}),
@@ -129,6 +136,11 @@ pub const Renderer = struct {
     dyn_view: DynBuf = .{},
     dyn_fx: DynBuf = .{},
     anims: [game.MAX_AGENTS]models.Anim = @splat(.{}),
+    rig: ?character.Rig = null,
+    rig_states: [game.MAX_AGENTS]character.State = @splat(.{}),
+    skin_vbuf: sg.Buffer = .{},
+    skin_ibuf: sg.Buffer = .{},
+    skin_count: u32 = 0,
     muzzles: [game.MAX_AGENTS]Vec3 = @splat(Vec3.zero),
 
     tracers: [64]Tracer = undefined,
@@ -287,6 +299,7 @@ pub const Renderer = struct {
             .label = "linear",
         });
 
+        r.mats = textures.load() catch |e| std.debug.panic("material textures failed to load: {s}", .{@errorName(e)});
         r.level = level.build(map);
         {
             const S = struct {
@@ -298,9 +311,34 @@ pub const Renderer = struct {
             r.sphere = b.upload("sphere");
         }
         r.dyn_agents = DynBuf.init(110_000, 220_000, "dyn-agents");
+        r.loadRig();
         r.dyn_view = DynBuf.init(20_000, 40_000, "dyn-view");
         r.dyn_fx = DynBuf.init(30_000, 60_000, "dyn-fx");
         r.ensureTargets();
+    }
+
+    fn loadRig(r: *Renderer) void {
+        const model = gltf.load(rig_arena.allocator(), assets.mannequin_glb) catch |e| {
+            std.log.err("character model failed to load ({s}); using procedural operators", .{@errorName(e)});
+            return;
+        };
+        const rig = character.Rig.init(model) catch |e| {
+            std.log.err("character rig unusable ({s}); using procedural operators", .{@errorName(e)});
+            return;
+        };
+        if (rig.nverts > 9000) {
+            std.log.err("character model too large ({d} verts)", .{rig.nverts});
+            return;
+        }
+        // one index list per agent slot, offset to that slot's vertex range
+        const idx = rig_arena.allocator().alloc(u32, rig.nidx * game.MAX_AGENTS) catch return;
+        for (0..game.MAX_AGENTS) |slot| {
+            for (rig.model.indices, 0..) |ix, i| idx[slot * rig.nidx + i] = ix + @as(u32, @intCast(slot * rig.nverts));
+        }
+        r.skin_ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(idx), .label = "skin-idx" });
+        r.skin_vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = rig.nverts * game.MAX_AGENTS * @sizeOf(mesh.Vertex), .label = "skin-verts" });
+        std.log.info("character rig: {d} verts, {d} bones, {d} animations", .{ rig.nverts, rig.model.joints.len, rig.model.animations.len });
+        r.rig = rig;
     }
 
     fn ensureTargets(r: *Renderer) void {
@@ -414,6 +452,9 @@ pub const Renderer = struct {
         if (with_shadow) {
             bind.views[shd.VIEW_shadow_map] = r.shadow_tex;
             bind.samplers[shd.SMP_shadow_smp] = r.shadow_smp;
+            bind.views[shd.VIEW_mat_albedo] = r.mats.albedo;
+            bind.views[shd.VIEW_mat_normal] = r.mats.normal;
+            bind.samplers[shd.SMP_mat_smp] = r.mats.sampler;
         }
         sg.applyBindings(bind);
     }
@@ -463,6 +504,10 @@ pub const Renderer = struct {
             .z = 1.0 / @as(f32, SHADOW_SIZE),
             .w = 0.00012,
         };
+        r.fs.tex_scale = .{
+            .{ .x = r.mats.scales[0], .y = r.mats.scales[1], .z = r.mats.scales[2], .w = r.mats.scales[3] },
+            .{ .x = r.mats.scales[4], .y = r.mats.scales[5], .z = r.mats.scales[6], .w = r.mats.scales[7] },
+        };
         r.pickLamps();
         for (0..8) |i| {
             if (i < r.num_lights) {
@@ -489,6 +534,10 @@ pub const Renderer = struct {
             if (r.dyn_agents.count > 0) {
                 r.bindMesh(r.dyn_agents.vbuf, r.dyn_agents.ibuf, false);
                 sg.draw(0, r.dyn_agents.count, 1);
+            }
+            if (r.skin_count > 0) {
+                r.bindMesh(r.skin_vbuf, r.skin_ibuf, false);
+                sg.draw(0, r.skin_count, 1);
             }
             sg.endPass();
         }
@@ -537,6 +586,11 @@ pub const Renderer = struct {
                 r.bindMesh(r.dyn_agents.vbuf, r.dyn_agents.ibuf, true);
                 r.applyFs(0, 6, 1, 0.6);
                 sg.draw(0, r.dyn_agents.count, 1);
+            }
+            if (r.skin_count > 0) {
+                r.bindMesh(r.skin_vbuf, r.skin_ibuf, true);
+                r.applyFs(0, 6, 1, 0.6);
+                sg.draw(0, r.skin_count, 1);
             }
 
             // smoke shells
@@ -681,6 +735,15 @@ pub const Renderer = struct {
 
     fn buildAgents(r: *Renderer, g: *const game.Game, view: View, dt: f32) void {
         var b: mesh.Builder = .{ .verts = &dyn_verts, .idx = &dyn_idx };
+        var slot: usize = 0;
+        defer if (r.rig) |rig| {
+            r.skin_count = @intCast(slot * rig.nidx);
+            if (slot > 0) sg.writeBufferTransient(.{
+                .src = .{ .data = sg.asRange(skin_verts[0 .. slot * rig.nverts]) },
+                .dst = .{ .buffer = r.skin_vbuf },
+                .size = slot * rig.nverts * @sizeOf(mesh.Vertex),
+            });
+        };
         for (g.agents[0..g.num_agents], 0..) |*a, i| {
             models.updateAnim(&r.anims[i], a, dt);
             if (view.viewer != null and view.viewer.? == i and a.alive) {
@@ -696,7 +759,13 @@ pub const Renderer = struct {
                 .carried => |c| c == i,
                 else => false,
             };
-            const res = models.buildOperator(&b, a, &r.anims[i], accent, carrying);
+            const res = if (r.rig) |*rig| blk: {
+                character.update(&r.rig_states[i], a, dt);
+                const out = skin_verts[slot * rig.nverts ..][0..rig.nverts];
+                slot += 1;
+                const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying);
+                break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };
+            } else models.buildOperator(&b, a, &r.anims[i], accent, carrying);
             r.muzzles[i] = res.muzzle;
             if (a.muzzle_t > 0 and a.alive) {
                 r.addLight(res.muzzle.add(res.muzzle_dir.scale(0.1)), .{ 9, 6, 2.5 }, 5);

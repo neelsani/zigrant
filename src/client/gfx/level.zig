@@ -122,14 +122,14 @@ pub fn build(map: *const mapmod.Map) Level {
                 };
                 b.box(lo, hi, plaster, null, 0.5, .{ .bottom = false, .top = false });
                 // skirting
-                const sk: Surface = .{ .color = hex(0x7E705E), .material = .concrete, .roughness = 0.85 };
+                const sk: Surface = .{ .color = hex(0x6E604F), .material = .painted, .roughness = 0.8 };
                 const e: f32 = 0.04;
                 b.box(V(lo.x - e, 0, lo.z - e), V(hi.x + e, 0.34, hi.z + e), sk, null, 0.5, .{ .bottom = false });
                 // mid band trim (accent by side of the map)
                 const band: Surface = .{ .color = if (ctr.x < 0) hex(0xA9583A) else hex(0x3F7480), .material = .painted, .roughness = 0.6 };
                 b.box(V(lo.x - 0.015, 2.85, lo.z - 0.015), V(hi.x + 0.015, 3.0, hi.z + 0.015), band, null, 0.5, .{ .bottom = false });
                 // coping
-                const cap: Surface = .{ .color = hex(0xBCAA8C), .material = .concrete, .roughness = 0.8 };
+                const cap: Surface = .{ .color = hex(0xB5A386), .material = .plaster, .roughness = 0.85 };
                 b.box(V(lo.x - 0.08, mapmod.WALL_H - 0.18, lo.z - 0.08), V(hi.x + 0.08, mapmod.WALL_H, hi.z + 0.08), cap, null, 0.5, .{});
             },
             .crate => buildCrate(&b, lo, hi, hash(hc, hr)),
@@ -205,7 +205,7 @@ pub fn build(map: *const mapmod.Map) Level {
             const s: Surface = if (sel < 0.6)
                 .{ .color = mixc(hex(0xC9A57E), hex(0xE0CDAE), hash(i, 23)), .material = .plaster, .roughness = 0.9 }
             else
-                .{ .color = mixc(hex(0xA86F4C), hex(0xC08A62), hash(i, 29)), .material = .concrete, .roughness = 0.95 };
+                .{ .color = mixc(hex(0xA86F4C), hex(0xC08A62), hash(i, 29)), .material = .plaster, .roughness = 0.95 };
             b.box(V(c.x - w, 0, c.z - d), V(c.x + w, h, c.z + d), s, null, 0, .{ .bottom = false });
             // roof parapet / tower top
             if (sel < 0.6) {
