@@ -1,6 +1,7 @@
-//! Platform-independent game simulation: rounds, economy, movement,
-//! shooting, abilities, the charge. No rendering or windowing here, so the
-//! same code can later run on a dedicated server.
+//! Authoritative, platform-independent game simulation: rounds, economy,
+//! movement, shooting, abilities and the charge. No rendering, windowing or
+//! networking here. The server runs this; the client reuses `stepAgent` for
+//! prediction and the `Game` struct as a mirror of replicated state.
 const std = @import("std");
 const m = @import("math.zig");
 const mapmod = @import("map.zig");
@@ -14,6 +15,9 @@ const Cell = mapmod.Cell;
 const WeaponId = wpn.WeaponId;
 const Slot = wpn.Slot;
 
+pub const TICK_RATE = 128;
+pub const TICK_DT: f32 = 1.0 / @as(f32, TICK_RATE);
+
 pub const Team = enum(u1) {
     attack,
     defend,
@@ -25,7 +29,9 @@ pub const Team = enum(u1) {
     }
 };
 
-pub const Difficulty = enum { easy, normal, hard };
+pub const Difficulty = enum(u8) { easy, normal, hard };
+
+pub const Controller = enum(u8) { bot, human };
 
 pub const MAX_AGENTS = 10;
 pub const TEAM_SIZE = 5;
@@ -50,10 +56,14 @@ pub const CROUCH_H: f32 = 1.2;
 pub const SMOKE_RADIUS: f32 = 3.6;
 pub const SMOKE_DURATION: f32 = 14;
 pub const EXPLOSION_RADIUS: f32 = 14;
+/// Maximum lag compensation window.
+pub const MAX_REWIND_TICKS = 32;
+pub const HISTORY_LEN = 64;
 
 /// Input for one agent for one tick. Produced by local input or bot AI;
-/// a network client would send these to a server.
+/// network clients send these to the server.
 pub const Cmd = struct {
+    seq: u32 = 0,
     forward: f32 = 0,
     right: f32 = 0,
     yaw: f32 = 0,
@@ -66,17 +76,23 @@ pub const Cmd = struct {
     reload: bool = false,
     use: bool = false,
     drop_charge: bool = false,
-    switch_slot: ?Slot = null,
     smoke: bool = false,
     flash: bool = false,
     dash: bool = false,
+    switch_slot: ?Slot = null,
+    /// index into `weapons.shop`
+    buy: ?u8 = null,
+    /// server tick (fractional) the client was rendering when this cmd was
+    /// generated; used for lag compensation. 0 = none.
+    view_tick: f32 = 0,
 };
 
 pub const Agent = struct {
-    name: []const u8 = "",
+    name_buf: [16]u8 = @splat(0),
+    name_len: u8 = 0,
     squad: u1 = 0,
     team: Team = .attack,
-    is_player: bool = false,
+    controller: Controller = .bot,
     alive: bool = false,
 
     pos: Vec3 = .zero,
@@ -118,10 +134,19 @@ pub const Agent = struct {
 
     use_t: f32 = 0,
     step_t: f32 = 0,
-    spotted_t: f32 = 0,
+    /// seconds left that this agent is visible to each team (index by Team)
+    spotted: [2]f32 = .{ 0, 0 },
 
     bot: bots.Bot = .{},
 
+    pub fn name(a: *const Agent) []const u8 {
+        return a.name_buf[0..a.name_len];
+    }
+    pub fn setName(a: *Agent, n: []const u8) void {
+        const l = @min(n.len, a.name_buf.len);
+        @memcpy(a.name_buf[0..l], n[0..l]);
+        a.name_len = @intCast(l);
+    }
     pub fn height(a: *const Agent) f32 {
         return STAND_H + (CROUCH_H - STAND_H) * a.crouch;
     }
@@ -161,7 +186,191 @@ pub const Agent = struct {
     }
 };
 
-pub const Phase = enum { buy, action, planted, round_end, match_end };
+// ---------------------------------------------------------------------------
+// Pure per-agent step (movement + weapon handling). Shared by the server
+// simulation and client-side prediction, so both must stay deterministic.
+
+pub const StepCtx = struct {
+    idx: u8,
+    buy_phase: bool,
+    fire_allowed: bool,
+    rooted: bool,
+};
+
+pub const Shot = struct {
+    origin: Vec3,
+    dir: Vec3,
+    weapon: WeaponId,
+};
+
+pub const StepOut = struct {
+    shot: ?Shot = null,
+    footstep: bool = false,
+    dashed: bool = false,
+    reload_started: bool = false,
+};
+
+/// Deterministic per-shot spread: client and server agree on the direction.
+fn shotRng(idx: u8, seq: u32) std.Random.DefaultPrng {
+    return .init((@as(u64, seq) << 8) ^ (@as(u64, idx) *% 0x9E3779B97F4A7C15) ^ 0xA5A5_1234);
+}
+
+pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx) StepOut {
+    var out: StepOut = .{};
+    var cmd = cmd_in;
+    a.yaw = m.wrapAngle(cmd.yaw);
+    a.pitch = m.clamp(cmd.pitch, -1.5, 1.5);
+    if (a.blind_t > 0) a.blind_t = @max(0, a.blind_t - dt);
+    if (a.muzzle_t > 0) a.muzzle_t = @max(0, a.muzzle_t - dt);
+
+    if (ctx.rooted) {
+        cmd.forward = 0;
+        cmd.right = 0;
+        cmd.jump = false;
+        cmd.fire = false;
+    }
+
+    // --- movement
+    a.crouch = m.approach(a.crouch, if (cmd.crouch) 1.0 else 0.0, dt * 6);
+    const w = wpn.get(a.weapon());
+    var max_speed: f32 = RUN_SPEED * w.speed_mult;
+    if (cmd.walk) max_speed = WALK_SPEED;
+    if (a.crouch > 0.5) max_speed = CROUCH_SPEED;
+    if (a.scoped and w.zoom_fov > 0) max_speed = @min(max_speed, 2.8);
+
+    const fwd = m.dirFromAngles(a.yaw, 0);
+    const right = m.rightFromYaw(a.yaw);
+    var wish = fwd.scale(cmd.forward).add(right.scale(cmd.right));
+    if (wish.len() > 1) wish = wish.norm();
+    const target_vel = wish.scale(max_speed);
+
+    if (a.dash_t > 0) {
+        a.dash_t = @max(0, a.dash_t - dt);
+    } else {
+        const accel: f32 = if (a.on_ground) 60 else 9;
+        const decel: f32 = if (a.on_ground) 45 else 2;
+        const rate = if (wish.len() > 0.01) accel else decel;
+        var hv = Vec3{ .x = a.vel.x, .z = a.vel.z };
+        const diff = target_vel.sub(hv);
+        const dl = diff.len();
+        const step = rate * dt;
+        if (dl <= step) hv = target_vel else hv = hv.add(diff.scale(step / dl));
+        a.vel.x = hv.x;
+        a.vel.z = hv.z;
+    }
+
+    if (cmd.dash and a.dash > 0 and !ctx.buy_phase and !ctx.rooted) {
+        a.dash -= 1;
+        a.dash_t = 0.17;
+        const d = if (wish.len() > 0.01) wish.norm() else fwd;
+        a.vel = d.scale(17);
+        a.vel.y = 0.5;
+        out.dashed = true;
+    }
+
+    if (cmd.jump and a.on_ground and a.crouch < 0.5) {
+        a.vel.y = JUMP_VEL;
+        a.on_ground = false;
+    }
+    if (a.dash_t <= 0) a.vel.y -= GRAVITY * dt;
+
+    const old_pos = a.pos;
+    const res = map.moveBody(&a.pos, &a.vel, HALF_W, a.height(), dt);
+    a.on_ground = res.on_ground;
+
+    if (ctx.buy_phase and !insideSpawn(a.pos, a.team)) {
+        a.pos.x = old_pos.x;
+        a.pos.z = old_pos.z;
+        a.vel.x = 0;
+        a.vel.z = 0;
+    }
+
+    const hspeed = a.vel.lenXZ();
+    if (a.on_ground and hspeed > 4.2 and a.crouch < 0.5) {
+        a.step_t -= dt;
+        if (a.step_t <= 0) {
+            a.step_t = 0.36;
+            out.footstep = true;
+        }
+    } else a.step_t = @min(a.step_t, 0.1);
+
+    // --- weapon
+    if (a.fire_cd > 0) a.fire_cd = @max(0, a.fire_cd - dt);
+    if (cmd.switch_slot) |s| {
+        if (s != a.slot and (s == .secondary or a.primary != null)) {
+            a.slot = s;
+            a.switch_t = 0.6;
+            a.reload_t = 0;
+            a.scoped = false;
+            a.spray = 0;
+        }
+    }
+    if (a.switch_t > 0) a.switch_t = @max(0, a.switch_t - dt);
+
+    const wid = a.weapon();
+    const cw = wpn.get(wid);
+    const si = a.slotIndex();
+
+    if (a.reload_t > 0) {
+        a.reload_t -= dt;
+        if (a.reload_t <= 0) {
+            const need = cw.mag - a.mag[si];
+            const take = @min(need, a.reserve[si]);
+            a.mag[si] += take;
+            a.reserve[si] -= take;
+            a.reload_t = 0;
+        }
+    } else if ((cmd.reload or (a.mag[si] == 0 and cmd.fire)) and a.mag[si] < cw.mag and a.reserve[si] > 0 and a.switch_t <= 0) {
+        a.reload_t = cw.reload_time;
+        a.scoped = false;
+        out.reload_started = true;
+    }
+
+    a.scoped = cmd.scope and a.reload_t <= 0 and a.switch_t <= 0;
+
+    const trigger = if (cw.automatic) cmd.fire else (cmd.fire and !a.prev_fire);
+    a.prev_fire = cmd.fire;
+    const can_fire = a.fire_cd <= 0 and a.reload_t <= 0 and a.switch_t <= 0 and a.mag[si] > 0 and
+        ctx.fire_allowed and a.blind_t < 1.5;
+
+    if (trigger and can_fire) {
+        a.fire_cd = cw.interval;
+        a.mag[si] -= 1;
+        a.muzzle_t = 0.05;
+
+        var spread = if (cw.zoom_fov > 0 and a.scoped) cw.scoped_spread else cw.spread;
+        if (cw.zoom_fov == 0 and a.scoped) spread *= 0.8;
+        spread += cw.move_spread * m.clamp((hspeed - 0.5) / (RUN_SPEED - 0.5), 0, 1);
+        spread += @min(a.spray * cw.spray_spread, cw.max_spray_spread);
+        if (!a.on_ground) spread += 0.12;
+        if (a.crouch > 0.5) spread *= 0.85;
+
+        var prng = shotRng(ctx.idx, cmd.seq);
+        const r = prng.random();
+        const base = a.aimDir();
+        const rt = m.rightFromYaw(a.yaw);
+        const up = rt.cross(base).norm();
+        const phi = r.float(f32) * std.math.tau;
+        const rad = spread * @sqrt(r.float(f32));
+        const dir = base.add(rt.scale(@cos(phi) * rad)).add(up.scale(@sin(phi) * rad)).norm();
+        out.shot = .{ .origin = a.eye(), .dir = dir, .weapon = wid };
+
+        a.spray += 1;
+        a.recoil = @min(a.recoil + cw.kick * (0.8 + 0.4 * r.float(f32)), 0.3);
+        if (a.spray > 6) a.recoil_yaw += (r.float(f32) - 0.5) * cw.kick * 1.2;
+        a.recoil_yaw = m.clamp(a.recoil_yaw, -0.08, 0.08);
+    } else if (!cmd.fire or a.mag[si] == 0) {
+        const k = @exp(-dt * 7.0);
+        a.recoil *= k;
+        a.recoil_yaw *= k;
+        a.spray = @max(0, a.spray - dt * 12);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+
+pub const Phase = enum(u8) { warmup, buy, action, planted, round_end, match_end };
 
 pub const ChargeState = union(enum) {
     carried: u8,
@@ -181,7 +390,7 @@ pub const Smoke = struct {
     }
 };
 
-pub const ProjectileKind = enum { smoke, flash };
+pub const ProjectileKind = enum(u8) { smoke, flash };
 
 pub const Projectile = struct {
     kind: ProjectileKind,
@@ -191,7 +400,7 @@ pub const Projectile = struct {
     owner: u8,
 };
 
-pub const EventKind = enum {
+pub const EventKind = enum(u8) {
     shot,
     impact,
     hit,
@@ -204,15 +413,20 @@ pub const EventKind = enum {
     explosion,
     flash_pop,
     smoke_pop,
-    round_win,
-    round_loss,
+    round_start,
+    round_end,
+    match_end,
     buy,
     deny,
     dash,
     throw,
+    charge_pickup,
 };
 
+pub const RoundEndReason = enum(u8) { elimination, time, detonated, defused };
+
 pub const Event = struct {
+    id: u16 = 0,
     kind: EventKind,
     pos: Vec3 = .zero,
     end: Vec3 = .zero,
@@ -221,27 +435,29 @@ pub const Event = struct {
     other: u8 = 0,
     weapon: WeaponId = .sting,
     head: bool = false,
+    /// kind-specific: site for planted, winner team for round_end, ...
+    extra: u8 = 0,
+    extra2: u8 = 0,
 };
 
-pub const KillEntry = struct {
-    killer: u8,
-    victim: u8,
-    weapon: WeaponId,
-    head: bool,
-    t: f32,
+const HistFrame = struct {
+    tick: u32 = 0,
+    pos: [MAX_AGENTS]Vec3 = @splat(.zero),
+    crouch: [MAX_AGENTS]f32 = @splat(0),
+    alive: [MAX_AGENTS]bool = @splat(false),
 };
+
+pub const EVENT_LOG_LEN = 1024;
 
 pub const Game = struct {
     map: Map,
     agents: [MAX_AGENTS]Agent = @splat(.{}),
     num_agents: usize = 0,
-    player: u8 = 0,
     difficulty: Difficulty = .normal,
-    /// Debug: the player's agent is driven by the bot AI.
-    autopilot: bool = false,
 
     phase: Phase = .buy,
     phase_t: f32 = BUY_TIME,
+    tick: u32 = 0,
     time: f32 = 0,
     round: u32 = 1,
     score: [2]u32 = .{ 0, 0 },
@@ -260,32 +476,26 @@ pub const Game = struct {
     projectiles: [16]Projectile = undefined,
     num_projectiles: usize = 0,
 
-    events: [256]Event = undefined,
-    num_events: usize = 0,
-    feed: [6]KillEntry = undefined,
-    num_feed: usize = 0,
+    /// Ring of recent events; ids increase monotonically (wrapping u16).
+    event_log: [EVENT_LOG_LEN]Event = undefined,
+    next_event_id: u16 = 1,
 
-    message: [64]u8 = undefined,
-    message_len: usize = 0,
-    message_t: f32 = 0,
+    history: [HISTORY_LEN]HistFrame = @splat(.{}),
 
-    spectate: u8 = 0,
     rng: std.Random.DefaultPrng,
 
     pub fn init(seed: u64, difficulty: Difficulty) Game {
         var g: Game = .{ .map = Map.init(), .rng = .init(seed), .difficulty = difficulty };
-        const names = [_][]const u8{ "You", "Kestrel", "Moth", "Basalt", "Juniper", "Vex", "Cinder", "Halcyon", "Rook", "Sable" };
+        const names = [_][]const u8{ "Kestrel", "Moth", "Basalt", "Juniper", "Wren", "Vex", "Cinder", "Halcyon", "Rook", "Sable" };
         g.num_agents = MAX_AGENTS;
         for (0..MAX_AGENTS) |i| {
             const a = &g.agents[i];
             a.* = .{};
-            a.name = names[i];
+            a.setName(names[i]);
             a.squad = if (i < TEAM_SIZE) 0 else 1;
             a.team = if (i < TEAM_SIZE) .attack else .defend;
-            a.is_player = i == 0;
             a.credits = 800;
         }
-        g.player = 0;
         g.startRound(true);
         return g;
     }
@@ -294,29 +504,24 @@ pub const Game = struct {
         return g.rng.random();
     }
 
-    pub fn emit(g: *Game, e: Event) void {
-        if (g.num_events < g.events.len) {
-            g.events[g.num_events] = e;
-            g.num_events += 1;
+    pub fn emit(g: *Game, e_in: Event) void {
+        var e = e_in;
+        e.id = g.next_event_id;
+        g.event_log[g.next_event_id % EVENT_LOG_LEN] = e;
+        g.next_event_id +%= 1;
+        if (g.next_event_id == 0) g.next_event_id = 1;
+    }
+
+    /// Events with id in (after, next_event_id). Calls `f(ctx, event)`.
+    pub fn eventsSince(g: *const Game, after: u16, ctx: anytype, comptime f: anytype) void {
+        var id = after +% 1;
+        if (id == 0) id = 1;
+        var count: usize = 0;
+        while (id != g.next_event_id and count < EVENT_LOG_LEN) : (count += 1) {
+            if (!f(ctx, &g.event_log[id % EVENT_LOG_LEN])) return;
+            id +%= 1;
+            if (id == 0) id = 1;
         }
-    }
-
-    pub fn setMessage(g: *Game, comptime fmt: []const u8, args: anytype) void {
-        const s = std.fmt.bufPrint(&g.message, fmt, args) catch g.message[0..0];
-        g.message_len = s.len;
-        g.message_t = 3.0;
-    }
-
-    pub fn messageText(g: *const Game) []const u8 {
-        return g.message[0..g.message_len];
-    }
-
-    pub fn playerAgent(g: *Game) *Agent {
-        return &g.agents[g.player];
-    }
-
-    pub fn playerTeam(g: *const Game) Team {
-        return g.agents[g.player].team;
     }
 
     pub fn teamAlive(g: *const Game, t: Team) u32 {
@@ -378,9 +583,9 @@ pub const Game = struct {
             a.dash_t = 0;
             a.blind_t = 0;
             a.use_t = 0;
-            a.spotted_t = 0;
+            a.spotted = .{ 0, 0 };
+            a.death_t = 0;
             const ti: usize = @intFromEnum(a.team);
-            // pick a spawn cell not adjacent to a crate
             var cell = spawn_cells[ti][used[ti] % spawn_n[ti]];
             used[ti] += 1;
             while (!mapmod.walkable(cell)) {
@@ -388,34 +593,34 @@ pub const Game = struct {
                 used[ti] += 1;
             }
             a.pos = mapmod.cellCenter(cell);
-            // face the enemy side
             a.yaw = if (a.team == .attack) 0 else std.math.pi;
             a.pitch = 0;
             bots.resetForRound(g, @intCast(i));
         }
 
-        // Give the charge to the player when attacking, else a random attacker.
-        var carrier: u8 = 0;
-        if (g.agents[g.player].team == .attack) {
-            carrier = g.player;
-        } else {
-            var cands: [TEAM_SIZE]u8 = undefined;
-            var n: usize = 0;
-            for (g.agents[0..g.num_agents], 0..) |a, i| {
-                if (a.team == .attack and n < cands.len) {
-                    cands[n] = @intCast(i);
-                    n += 1;
-                }
+        // Prefer a human attacker as the charge carrier.
+        var cands: [TEAM_SIZE]u8 = undefined;
+        var humans: [TEAM_SIZE]u8 = undefined;
+        var n: usize = 0;
+        var nh: usize = 0;
+        for (g.agents[0..g.num_agents], 0..) |a, i| {
+            if (a.team != .attack) continue;
+            if (n < cands.len) {
+                cands[n] = @intCast(i);
+                n += 1;
             }
-            carrier = cands[r.uintLessThan(usize, n)];
+            if (a.controller == .human and nh < humans.len) {
+                humans[nh] = @intCast(i);
+                nh += 1;
+            }
         }
+        const carrier = if (nh > 0) humans[r.uintLessThan(usize, nh)] else cands[r.uintLessThan(usize, n)];
         g.charge = .{ .carried = carrier };
         bots.assignRoles(g);
-        g.spectate = g.player;
-        g.setMessage("ROUND {d}  -  {s}", .{ g.round, if (g.playerTeam() == .attack) "ATTACK" else "DEFEND" });
+        g.emit(.{ .kind = .round_start, .extra = @intCast(@min(g.round, 255)), .extra2 = @intFromBool(reset_loadout) });
     }
 
-    fn endRound(g: *Game, winner: Team, comptime reason: []const u8) void {
+    fn endRound(g: *Game, winner: Team, reason: RoundEndReason) void {
         if (g.phase == .round_end or g.phase == .match_end) return;
         const ws = g.squadOf(winner);
         const ls: u1 = ~ws;
@@ -431,23 +636,18 @@ pub const Game = struct {
         g.last_winner = ws;
         g.phase = .round_end;
         g.phase_t = END_TIME;
-        const pw = g.agents[g.player].squad == ws;
-        g.emit(.{ .kind = if (pw) .round_win else .round_loss });
-        g.setMessage("{s}  -  " ++ reason, .{if (pw) "ROUND WON" else "ROUND LOST"});
+        g.emit(.{ .kind = .round_end, .extra = @intFromEnum(winner), .extra2 = @intFromEnum(reason) });
     }
 
     fn nextRound(g: *Game) void {
         if (g.score[0] >= ROUNDS_TO_WIN or g.score[1] >= ROUNDS_TO_WIN) {
             g.phase = .match_end;
-            g.phase_t = 0;
-            const won = g.score[g.agents[g.player].squad] >= ROUNDS_TO_WIN;
-            g.setMessage("{s}", .{if (won) "VICTORY" else "DEFEAT"});
-            g.message_t = 1e9;
+            g.phase_t = 15;
+            g.emit(.{ .kind = .match_end, .extra = if (g.score[0] >= ROUNDS_TO_WIN) 0 else 1 });
             return;
         }
         var reset = false;
         if (g.round == HALF_ROUNDS) {
-            // halftime: swap sides, reset economy
             for (g.agents[0..g.num_agents]) |*a| {
                 a.team = a.team.other();
                 a.credits = 800;
@@ -457,30 +657,38 @@ pub const Game = struct {
         }
         g.round += 1;
         g.startRound(reset);
-        if (reset) g.setMessage("SWITCHING SIDES  -  ROUND {d}", .{g.round});
+    }
+
+    /// Restart the whole match (keeps controllers and names).
+    pub fn restartMatch(g: *Game) void {
+        g.round = 1;
+        g.score = .{ 0, 0 };
+        g.loss_streak = .{ 0, 0 };
+        for (g.agents[0..g.num_agents], 0..) |*a, i| {
+            a.team = if (i < TEAM_SIZE) .attack else .defend;
+            a.squad = if (i < TEAM_SIZE) 0 else 1;
+            a.credits = 800;
+            a.kills = 0;
+            a.deaths = 0;
+        }
+        g.startRound(true);
     }
 
     // ------------------------------------------------------------------
-    // Main update
+    // Main update: one fixed tick. `cmds[i]` drives human agents; bots think.
 
-    pub fn update(g: *Game, dt: f32, player_cmd: Cmd) void {
+    pub fn update(g: *Game, dt: f32, cmds: *const [MAX_AGENTS]Cmd) void {
+        g.tick +%= 1;
         g.time += dt;
-        if (g.message_t > 0) g.message_t -= dt;
-        for (g.feed[0..g.num_feed]) |*f| f.t -= dt;
-        while (g.num_feed > 0 and g.feed[0].t <= 0) {
-            std.mem.copyForwards(KillEntry, g.feed[0 .. g.num_feed - 1], g.feed[1..g.num_feed]);
-            g.num_feed -= 1;
-        }
-        if (g.phase == .match_end) return;
 
         g.phase_t -= dt;
         switch (g.phase) {
+            .warmup => {},
             .buy => if (g.phase_t <= 0) {
                 g.phase = .action;
                 g.phase_t = ROUND_TIME;
-                g.setMessage("GO!", .{});
             },
-            .action => if (g.phase_t <= 0) g.endRound(.defend, "TIME EXPIRED"),
+            .action => if (g.phase_t <= 0) g.endRound(.defend, .time),
             .planted => {
                 g.beep_t -= dt;
                 if (g.beep_t <= 0) {
@@ -490,7 +698,7 @@ pub const Game = struct {
                 if (g.phase_t <= 0) g.detonate();
             },
             .round_end => if (g.phase_t <= 0) g.nextRound(),
-            .match_end => {},
+            .match_end => if (g.phase_t <= 0) g.restartMatch(),
         }
 
         for (0..g.num_agents) |i| {
@@ -499,7 +707,7 @@ pub const Game = struct {
                 a.death_t += dt;
                 continue;
             }
-            const cmd = if (a.is_player and !g.autopilot) player_cmd else bots.think(g, @intCast(i), dt);
+            const cmd = if (a.controller == .human) cmds[i] else bots.think(g, @intCast(i), dt);
             g.simulateAgent(@intCast(i), cmd, dt);
         }
 
@@ -507,25 +715,7 @@ pub const Game = struct {
         g.updateSmokes(dt);
         g.updateSpotting(dt);
         g.checkWin();
-
-        // spectate a living teammate when the player is dead
-        if (!g.agents[g.player].alive) {
-            const s = &g.agents[g.spectate];
-            if (!s.alive or s.team != g.playerTeam()) g.cycleSpectate();
-        } else g.spectate = g.player;
-    }
-
-    pub fn cycleSpectate(g: *Game) void {
-        const t = g.playerTeam();
-        var i: usize = 1;
-        while (i <= g.num_agents) : (i += 1) {
-            const k: u8 = @intCast((g.spectate + i) % g.num_agents);
-            if (g.agents[k].alive and g.agents[k].team == t) {
-                g.spectate = k;
-                return;
-            }
-        }
-        g.spectate = g.player;
+        g.recordHistory();
     }
 
     fn checkWin(g: *Game) void {
@@ -533,9 +723,9 @@ pub const Game = struct {
         const att = g.teamAlive(.attack);
         const def = g.teamAlive(.defend);
         if (def == 0) {
-            g.endRound(.attack, "ELIMINATION");
+            g.endRound(.attack, .elimination);
         } else if (att == 0 and g.phase == .action) {
-            g.endRound(.defend, "ELIMINATION");
+            g.endRound(.defend, .elimination);
         }
     }
 
@@ -557,7 +747,7 @@ pub const Game = struct {
                 g.killAgent(@intCast(i), null, .sting, false);
             }
         }
-        g.endRound(.attack, "CHARGE DETONATED");
+        g.endRound(.attack, .detonated);
     }
 
     // ------------------------------------------------------------------
@@ -568,7 +758,7 @@ pub const Game = struct {
         const a = &g.agents[idx];
         const price = wpn.shopPrice(item);
         if (a.credits < price) {
-            if (a.is_player) g.emit(.{ .kind = .deny });
+            g.emit(.{ .kind = .deny, .agent = idx });
             return false;
         }
         switch (item) {
@@ -607,104 +797,41 @@ pub const Game = struct {
             },
         }
         a.credits -= price;
-        if (a.is_player) g.emit(.{ .kind = .buy });
+        g.emit(.{ .kind = .buy, .agent = idx });
         return true;
     }
 
     // ------------------------------------------------------------------
-    // Agent simulation
+    // Agent simulation (server side)
 
-    fn simulateAgent(g: *Game, idx: u8, cmd_in: Cmd, dt: f32) void {
+    fn simulateAgent(g: *Game, idx: u8, cmd: Cmd, dt: f32) void {
         const a = &g.agents[idx];
-        var cmd = cmd_in;
-
-        a.yaw = m.wrapAngle(cmd.yaw);
-        a.pitch = m.clamp(cmd.pitch, -1.5, 1.5);
-        if (a.blind_t > 0) a.blind_t -= dt;
-        if (a.muzzle_t > 0) a.muzzle_t -= dt;
-        if (a.spotted_t > 0) a.spotted_t -= dt;
-
-        // planting / defusing roots the agent
-        const using = g.updateUse(idx, cmd, dt);
-        if (using) {
-            cmd.forward = 0;
-            cmd.right = 0;
-            cmd.jump = false;
-            cmd.fire = false;
+        if (cmd.buy) |bi| {
+            if (bi < wpn.shop.len) _ = g.buy(idx, wpn.shop[bi]);
+        }
+        const rooted = g.updateUse(idx, cmd, dt);
+        const out = stepAgent(&g.map, a, cmd, dt, .{
+            .idx = idx,
+            .buy_phase = g.phase == .buy,
+            .fire_allowed = g.phase != .buy,
+            .rooted = rooted,
+        });
+        if (out.footstep) {
+            g.emit(.{ .kind = .footstep, .pos = a.pos, .agent = idx });
+            bots.hearNoise(g, idx, a.pos, 20);
+        }
+        if (out.dashed) g.emit(.{ .kind = .dash, .pos = a.pos, .agent = idx });
+        if (out.reload_started) g.emit(.{ .kind = .reload, .pos = a.pos, .agent = idx });
+        if (out.shot) |s| {
+            const vt: ?f32 = if (a.controller == .human and cmd.view_tick > 0) cmd.view_tick else null;
+            g.fireHitscan(idx, s.origin, s.dir, s.weapon, vt);
         }
 
-        // --- movement
-        a.crouch = m.approach(a.crouch, if (cmd.crouch) 1.0 else 0.0, dt * 6);
-        const w = wpn.get(a.weapon());
-        var max_speed: f32 = RUN_SPEED * w.speed_mult;
-        if (cmd.walk) max_speed = WALK_SPEED;
-        if (a.crouch > 0.5) max_speed = CROUCH_SPEED;
-        if (a.scoped and w.zoom_fov > 0) max_speed = @min(max_speed, 2.8);
-
-        const fwd = m.dirFromAngles(a.yaw, 0);
-        const right = m.rightFromYaw(a.yaw);
-        var wish = fwd.scale(cmd.forward).add(right.scale(cmd.right));
-        if (wish.len() > 1) wish = wish.norm();
-        const target_vel = wish.scale(max_speed);
-
-        if (a.dash_t > 0) {
-            a.dash_t -= dt;
-        } else {
-            const accel: f32 = if (a.on_ground) 60 else 9;
-            const decel: f32 = if (a.on_ground) 45 else 2;
-            const rate = if (wish.len() > 0.01) accel else decel;
-            var hv = Vec3{ .x = a.vel.x, .z = a.vel.z };
-            const diff = target_vel.sub(hv);
-            const dl = diff.len();
-            const step = rate * dt;
-            if (dl <= step) hv = target_vel else hv = hv.add(diff.scale(step / dl));
-            a.vel.x = hv.x;
-            a.vel.z = hv.z;
-        }
-
-        if (cmd.dash and a.dash > 0 and g.phase != .buy) {
-            a.dash -= 1;
-            a.dash_t = 0.17;
-            const d = if (wish.len() > 0.01) wish.norm() else fwd;
-            a.vel = d.scale(17);
-            a.vel.y = 0.5;
-            g.emit(.{ .kind = .dash, .pos = a.pos, .agent = idx });
-        }
-
-        if (cmd.jump and a.on_ground and a.crouch < 0.5) {
-            a.vel.y = JUMP_VEL;
-            a.on_ground = false;
-        }
-        if (a.dash_t <= 0) a.vel.y -= GRAVITY * dt;
-
-        const old_pos = a.pos;
-        const res = g.map.moveBody(&a.pos, &a.vel, HALF_W, a.height(), dt);
-        a.on_ground = res.on_ground;
-
-        // spawn barriers during the buy phase
-        if (g.phase == .buy and !insideSpawn(a.pos, a.team)) {
-            a.pos.x = old_pos.x;
-            a.pos.z = old_pos.z;
-            a.vel.x = 0;
-            a.vel.z = 0;
-        }
-
-        // footsteps make noise when running
-        const hspeed = a.vel.lenXZ();
-        if (a.on_ground and hspeed > 4.2 and a.crouch < 0.5) {
-            a.step_t -= dt;
-            if (a.step_t <= 0) {
-                a.step_t = 0.36;
-                g.emit(.{ .kind = .footstep, .pos = a.pos, .agent = idx });
-                bots.hearNoise(g, idx, a.pos, 20);
-            }
-        } else a.step_t = @min(a.step_t, 0.1);
-
-        // charge pickup
+        // charge pickup / drop
         if (a.team == .attack) switch (g.charge) {
             .dropped => |p| if (a.pos.dist(p) < 1.3) {
                 g.charge = .{ .carried = idx };
-                if (a.is_player) g.setMessage("You picked up the charge", .{});
+                g.emit(.{ .kind = .charge_pickup, .agent = idx });
             },
             .carried => |c| if (c == idx and cmd.drop_charge and g.phase != .planted) {
                 g.charge = .{ .dropped = a.pos };
@@ -712,7 +839,6 @@ pub const Game = struct {
             else => {},
         };
 
-        g.updateWeapon(idx, cmd, dt, hspeed);
         g.updateAbilities(idx, cmd);
     }
 
@@ -739,8 +865,7 @@ pub const Game = struct {
                         g.planted_this_round = true;
                         g.beep_t = 0;
                         a.credits = @min(MAX_CREDITS, a.credits + 300);
-                        g.emit(.{ .kind = .planted, .pos = a.pos, .agent = idx });
-                        g.setMessage("CHARGE PLANTED AT {s}", .{if (mapmod.siteAt(a.pos).? == .a) "A" else "B"});
+                        g.emit(.{ .kind = .planted, .pos = a.pos, .agent = idx, .extra = @intFromEnum(mapmod.siteAt(a.pos).?) });
                         bots.onPlanted(g);
                     }
                     return true;
@@ -755,7 +880,7 @@ pub const Game = struct {
                             a.use_t = 0;
                             g.charge = .gone;
                             g.emit(.{ .kind = .defused, .pos = p, .agent = idx });
-                            g.endRound(.defend, "CHARGE DEFUSED");
+                            g.endRound(.defend, .defused);
                         }
                         return true;
                     }
@@ -767,84 +892,41 @@ pub const Game = struct {
         return false;
     }
 
-    fn updateWeapon(g: *Game, idx: u8, cmd: Cmd, dt: f32, hspeed: f32) void {
-        const a = &g.agents[idx];
-        if (a.fire_cd > 0) a.fire_cd -= dt;
-
-        if (cmd.switch_slot) |s| {
-            if (s != a.slot and (s == .secondary or a.primary != null)) {
-                a.slot = s;
-                a.switch_t = 0.6;
-                a.reload_t = 0;
-                a.scoped = false;
-                a.spray = 0;
-            }
+    /// Hitboxes of `v` as seen at (fractional) `view_tick`, for lag compensation.
+    fn rewoundAgent(g: *const Game, vi: usize, view_tick: f32) Agent {
+        var copy = g.agents[vi];
+        const now: f32 = @floatFromInt(g.tick);
+        const t = m.clamp(view_tick, now - MAX_REWIND_TICKS, now);
+        const t0: u32 = @intFromFloat(@floor(t));
+        const frac = t - @floor(t);
+        const f0 = &g.history[t0 % HISTORY_LEN];
+        const f1 = &g.history[(t0 + 1) % HISTORY_LEN];
+        if (f0.tick != t0) return copy;
+        if (f1.tick == t0 + 1) {
+            copy.pos = f0.pos[vi].lerp(f1.pos[vi], frac);
+            copy.crouch = f0.crouch[vi] + (f1.crouch[vi] - f0.crouch[vi]) * frac;
+            copy.alive = f0.alive[vi] or f1.alive[vi];
+        } else {
+            copy.pos = f0.pos[vi];
+            copy.crouch = f0.crouch[vi];
+            copy.alive = f0.alive[vi];
         }
-        if (a.switch_t > 0) a.switch_t -= dt;
+        // never hit someone who is dead now
+        copy.alive = copy.alive and g.agents[vi].alive;
+        return copy;
+    }
 
-        const wid = a.weapon();
-        const w = wpn.get(wid);
-        const si = a.slotIndex();
-
-        // reload
-        if (a.reload_t > 0) {
-            a.reload_t -= dt;
-            if (a.reload_t <= 0) {
-                const need = w.mag - a.mag[si];
-                const take = @min(need, a.reserve[si]);
-                a.mag[si] += take;
-                a.reserve[si] -= take;
-                a.reload_t = 0;
-            }
-        } else if ((cmd.reload or (a.mag[si] == 0 and cmd.fire)) and a.mag[si] < w.mag and a.reserve[si] > 0 and a.switch_t <= 0) {
-            a.reload_t = w.reload_time;
-            a.scoped = false;
-            g.emit(.{ .kind = .reload, .pos = a.pos, .agent = idx });
-        }
-
-        a.scoped = cmd.scope and a.reload_t <= 0 and a.switch_t <= 0;
-
-        const trigger = if (w.automatic) cmd.fire else (cmd.fire and !a.prev_fire);
-        a.prev_fire = cmd.fire;
-        const can_fire = a.fire_cd <= 0 and a.reload_t <= 0 and a.switch_t <= 0 and a.mag[si] > 0 and
-            g.phase != .buy and a.blind_t < 1.5;
-
-        if (trigger and can_fire) {
-            a.fire_cd = w.interval;
-            a.mag[si] -= 1;
-            a.muzzle_t = 0.05;
-
-            var spread = if (w.zoom_fov > 0 and a.scoped) w.scoped_spread else w.spread;
-            if (w.zoom_fov == 0 and a.scoped) spread *= 0.8;
-            spread += w.move_spread * m.clamp((hspeed - 0.5) / (RUN_SPEED - 0.5), 0, 1);
-            spread += @min(a.spray * w.spray_spread, w.max_spray_spread);
-            if (!a.on_ground) spread += 0.12;
-            if (a.crouch > 0.5) spread *= 0.85;
-
-            const r = g.random();
-            const base = a.aimDir();
-            const right = m.rightFromYaw(a.yaw);
-            const up = right.cross(base).norm();
-            const phi = r.float(f32) * std.math.tau;
-            const rad = spread * @sqrt(r.float(f32));
-            const dir = base.add(right.scale(@cos(phi) * rad)).add(up.scale(@sin(phi) * rad)).norm();
-
-            g.fireHitscan(idx, a.eye(), dir, wid);
-
-            a.spray += 1;
-            a.recoil = @min(a.recoil + w.kick * (0.8 + 0.4 * r.float(f32)), 0.3);
-            if (a.spray > 6) a.recoil_yaw += (r.float(f32) - 0.5) * w.kick * 1.2;
-            a.recoil_yaw = m.clamp(a.recoil_yaw, -0.08, 0.08);
-        } else if (!cmd.fire or a.mag[si] == 0) {
-            // recovery
-            const k = @exp(-dt * 7.0);
-            a.recoil *= k;
-            a.recoil_yaw *= k;
-            a.spray = @max(0, a.spray - dt * 12);
+    fn recordHistory(g: *Game) void {
+        const f = &g.history[g.tick % HISTORY_LEN];
+        f.tick = g.tick;
+        for (g.agents[0..g.num_agents], 0..) |a, i| {
+            f.pos[i] = a.pos;
+            f.crouch[i] = a.crouch;
+            f.alive[i] = a.alive;
         }
     }
 
-    fn fireHitscan(g: *Game, idx: u8, origin: Vec3, dir: Vec3, wid: WeaponId) void {
+    fn fireHitscan(g: *Game, idx: u8, origin: Vec3, dir: Vec3, wid: WeaponId, view_tick: ?f32) void {
         const w = wpn.get(wid);
         const max_range: f32 = 150;
         const world = g.map.raycast(origin, dir, max_range);
@@ -852,8 +934,10 @@ pub const Game = struct {
         var hit_agent: ?u8 = null;
         var hit_part: u2 = 0; // 0 head, 1 body, 2 leg
         const shooter = &g.agents[idx];
-        for (g.agents[0..g.num_agents], 0..) |*v, vi| {
-            if (vi == idx or !v.alive or v.team == shooter.team) continue;
+        for (0..g.num_agents) |vi| {
+            if (vi == idx or g.agents[vi].team == shooter.team) continue;
+            const v = if (view_tick) |vt| g.rewoundAgent(vi, vt) else g.agents[vi];
+            if (!v.alive) continue;
             const boxes = [3]Aabb{ v.headBox(), v.bodyBox(), v.legBox() };
             for (boxes, 0..) |b, pi| {
                 if (b.raycast(origin, dir, best_t)) |h| {
@@ -911,14 +995,16 @@ pub const Game = struct {
                 ka.kills += 1;
                 ka.credits = @min(MAX_CREDITS, ka.credits + 200);
             }
-            if (g.num_feed == g.feed.len) {
-                std.mem.copyForwards(KillEntry, g.feed[0 .. g.feed.len - 1], g.feed[1..]);
-                g.num_feed -= 1;
-            }
-            g.feed[g.num_feed] = .{ .killer = k, .victim = victim, .weapon = wid, .head = head, .t = 6 };
-            g.num_feed += 1;
         }
-        g.emit(.{ .kind = .kill, .pos = v.pos, .agent = killer orelse victim, .other = victim, .head = head });
+        g.emit(.{
+            .kind = .kill,
+            .pos = v.pos,
+            .agent = killer orelse victim,
+            .other = victim,
+            .head = head,
+            .weapon = wid,
+            .extra = @intFromBool(killer == null),
+        });
     }
 
     // ------------------------------------------------------------------
@@ -1046,7 +1132,7 @@ pub const Game = struct {
             if (d > 80) continue;
             if (use_fov) {
                 const f = m.dirFromAngles(v.yaw, v.pitch);
-                if (f.dot(to.scale(1.0 / d)) < 0.5) continue; // ~120 deg FOV
+                if (f.dot(to.scale(1.0 / d)) < 0.5) continue;
             }
             if (g.map.segmentBlocked(e, p)) continue;
             if (g.smokeBlocks(e, p)) continue;
@@ -1056,17 +1142,21 @@ pub const Game = struct {
     }
 
     fn updateSpotting(g: *Game, dt: f32) void {
-        _ = dt;
-        // An enemy shows on the minimap while any member of the player's team sees them.
-        const pt = g.playerTeam();
+        // Every 8 ticks: which agents are visible to each team (minimap reveal).
+        for (g.agents[0..g.num_agents]) |*a| {
+            a.spotted[0] = @max(0, a.spotted[0] - dt);
+            a.spotted[1] = @max(0, a.spotted[1] - dt);
+        }
+        if (g.tick % 8 != 0) return;
         for (0..g.num_agents) |ti| {
             const t = &g.agents[ti];
-            if (!t.alive or t.team == pt) continue;
+            if (!t.alive) continue;
+            const vt = t.team.other();
             for (0..g.num_agents) |vi| {
                 const v = &g.agents[vi];
-                if (!v.alive or v.team != pt) continue;
+                if (!v.alive or v.team != vt) continue;
                 if (g.canSee(@intCast(vi), @intCast(ti), true)) {
-                    t.spotted_t = 0.5;
+                    t.spotted[@intFromEnum(vt)] = 0.5;
                     break;
                 }
             }
@@ -1098,23 +1188,40 @@ pub fn insideSpawn(pos: Vec3, team: Team) bool {
     return true;
 }
 
-test "game init and run a few seconds" {
-    var g = Game.init(1234, .normal);
-    var t: f32 = 0;
-    while (t < 60) : (t += 1.0 / 60.0) {
-        g.update(1.0 / 60.0, .{ .yaw = g.agents[0].yaw });
-        g.num_events = 0;
+test "bots play a full match" {
+    var g = Game.init(42, .hard);
+    const cmds: [MAX_AGENTS]Cmd = @splat(.{});
+    var ticks: u32 = 0;
+    var ended = false;
+    var last_id: u16 = 0;
+    while (ticks < TICK_RATE * 60 * 25 and !ended) : (ticks += 1) {
+        g.update(TICK_DT, &cmds);
+        const Ctx = struct { ended: *bool, last: *u16 };
+        g.eventsSince(last_id, Ctx{ .ended = &ended, .last = &last_id }, struct {
+            fn f(c: Ctx, e: *const Event) bool {
+                if (e.kind == .match_end) c.ended.* = true;
+                c.last.* = e.id;
+                return true;
+            }
+        }.f);
     }
-    try std.testing.expect(g.round >= 1);
+    try std.testing.expect(ended);
+    try std.testing.expect(g.score[0] == ROUNDS_TO_WIN or g.score[1] == ROUNDS_TO_WIN);
 }
 
-test "bots play full match without crashing" {
-    var g = Game.init(42, .hard);
-    // let the player be a bot-less dummy far away; just simulate a long time
-    var t: f32 = 0;
-    while (t < 60 * 20 and g.phase != .match_end) : (t += 1.0 / 30.0) {
-        g.update(1.0 / 30.0, .{ .yaw = g.agents[0].yaw });
-        g.num_events = 0;
+test "stepAgent is deterministic" {
+    const map = Map.init();
+    var a: Agent = .{ .alive = true, .pos = mapmod.cellCenter(.{ .c = 20, .r = 32 }) };
+    var b = a;
+    var cmd: Cmd = .{ .forward = 1, .yaw = 0.3, .fire = true };
+    a.mag = .{ 10, 12 };
+    b.mag = .{ 10, 12 };
+    for (0..200) |i| {
+        cmd.seq = @intCast(i);
+        cmd.jump = i % 50 == 0;
+        const oa = stepAgent(&map, &a, cmd, TICK_DT, .{ .idx = 3, .buy_phase = false, .fire_allowed = true, .rooted = false });
+        const ob = stepAgent(&map, &b, cmd, TICK_DT, .{ .idx = 3, .buy_phase = false, .fire_allowed = true, .rooted = false });
+        try std.testing.expectEqual(oa.shot != null, ob.shot != null);
     }
-    try std.testing.expect(g.round > 1);
+    try std.testing.expectEqual(a.pos, b.pos);
 }

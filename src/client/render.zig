@@ -5,10 +5,11 @@ const sokol = @import("sokol");
 const sg = sokol.gfx;
 const sgl = sokol.gl;
 const shd = @import("shader");
-const m = @import("math.zig");
-const mapmod = @import("map.zig");
-const game = @import("game.zig");
-const wpn = @import("weapons.zig");
+const shared = @import("shared");
+const m = shared.math;
+const mapmod = shared.map;
+const game = shared.game;
+const wpn = shared.weapons;
 
 const Vec3 = m.Vec3;
 const Vec4 = m.Vec4;
@@ -276,6 +277,8 @@ pub const Renderer = struct {
         viewer: ?u8, // agent index whose body is hidden (first-person)
         show_viewmodel: bool,
         bob: f32,
+        my_team: game.Team,
+        time: f32,
     };
 
     /// Call before the render pass: sets up camera matrices and records the
@@ -302,18 +305,18 @@ pub const Renderer = struct {
         r.drawMesh(r.world, Mat4.identity, .{ 1, 1, 1, 1 });
         r.applyFs(0, 0, 0);
 
-        const pteam = g.playerTeam();
+        const pteam = view.my_team;
         for (g.agents[0..g.num_agents], 0..) |*a, i| {
             if (view.viewer != null and view.viewer.? == i and a.alive) continue;
             if (!a.alive and a.death_t > 12) continue;
-            r.drawAgent(g, a, @intCast(i), a.team == pteam);
+            r.drawAgent(g, a, @intCast(i), a.team == pteam, view.time);
         }
 
         // charge on the ground
         switch (g.charge) {
             .dropped, .planted => |p| {
                 const planted = g.charge == .planted;
-                const blink = planted and @mod(g.time, if (g.phase_t < 10) @as(f32, 0.3) else 1.0) < 0.15;
+                const blink = planted and @mod(view.time, if (g.phase_t < 10) @as(f32, 0.3) else 1.0) < 0.15;
                 const base = Mat4.translate(p);
                 r.cubeAt(base, .{ .y = 0.12 }, .{ .x = 0.45, .y = 0.24, .z = 0.3 }, .{ 0.2, 0.2, 0.22, 1 });
                 r.applyFs(0, 1, 0);
@@ -365,7 +368,8 @@ pub const Renderer = struct {
         }
     }
 
-    fn drawAgent(r: *Renderer, g: *const game.Game, a: *const game.Agent, idx: u8, ally: bool) void {
+    fn drawAgent(r: *Renderer, g: *const game.Game, a: *const game.Agent, idx: u8, ally: bool, time: f32) void {
+        _ = time;
         const k = a.height() / game.STAND_H;
         var base = Mat4.translate(a.pos).mul(Mat4.rotY(-a.yaw));
         if (!a.alive) base = base.mul(Mat4.rotX(-std.math.pi / 2.0 * @min(a.death_t * 3, 1.0))).mul(Mat4.translate(.{ .y = 0.15 }));

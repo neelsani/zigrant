@@ -144,7 +144,7 @@ pub fn onPlanted(g: *Game) void {
     const p = g.chargePos() orelse return;
     const pc = mapmod.cellAt(p);
     for (g.agents[0..g.num_agents]) |*a| {
-        if (a.is_player and !g.autopilot) continue;
+        if (a.controller == .human) continue;
         const b = &a.bot;
         b.goal = .{ .c = -1, .r = -1 };
         if (a.team == .attack) {
@@ -168,7 +168,7 @@ pub fn onPlanted(g: *Game) void {
 pub fn hearNoise(g: *Game, src: u8, pos: Vec3, radius: f32) void {
     const st = g.agents[src].team;
     for (g.agents[0..g.num_agents]) |*a| {
-        if ((a.is_player and !g.autopilot) or !a.alive or a.team == st) continue;
+        if (a.controller == .human or !a.alive or a.team == st) continue;
         if (a.bot.target != null) continue;
         if (a.pos.dist(pos) < radius) {
             a.bot.noise_pos = pos;
@@ -179,7 +179,7 @@ pub fn hearNoise(g: *Game, src: u8, pos: Vec3, radius: f32) void {
 
 pub fn onDamaged(g: *Game, victim: u8, attacker: u8) void {
     const v = &g.agents[victim];
-    if ((v.is_player and !g.autopilot) or v.bot.target != null) return;
+    if (v.controller == .human or v.bot.target != null) return;
     v.bot.noise_pos = g.agents[attacker].eye();
     v.bot.noise_t = 2.5;
     if (g.canSee(victim, attacker, false)) engage(g, victim, attacker, 0.7);
@@ -257,7 +257,7 @@ fn closestAttackerTo(g: *Game, p: Vec3) ?u8 {
     var best: ?u8 = null;
     var bd: f32 = std.math.inf(f32);
     for (g.agents[0..g.num_agents], 0..) |a, i| {
-        if (!a.alive or a.team != .attack or (a.is_player and !g.autopilot)) continue;
+        if (!a.alive or a.team != .attack or a.controller == .human) continue;
         const d = a.pos.dist(p);
         if (d < bd) {
             bd = d;
@@ -339,7 +339,7 @@ pub fn think(g: *Game, i: u8, dt: f32) Cmd {
     const a = &g.agents[i];
     const b = &a.bot;
     const s = skill(g.difficulty);
-    var cmd: Cmd = .{ .yaw = a.yaw, .pitch = a.pitch };
+    var cmd: Cmd = .{ .yaw = a.yaw, .pitch = a.pitch, .seq = g.tick };
 
     if (g.phase == .buy) {
         if (!b.bought) {

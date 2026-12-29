@@ -5,10 +5,30 @@ const sg = sokol.gfx;
 const sgl = sokol.gl;
 const sdtx = sokol.debugtext;
 const sapp = sokol.app;
-const m = @import("math.zig");
-const mapmod = @import("map.zig");
-const game = @import("game.zig");
-const wpn = @import("weapons.zig");
+const shared = @import("shared");
+const m = shared.math;
+const mapmod = shared.map;
+const game = shared.game;
+const wpn = shared.weapons;
+
+pub const FeedEntry = struct {
+    killer: u8,
+    victim: u8,
+    weapon: wpn.WeaponId,
+    head: bool,
+    t: f32,
+};
+
+/// Client-side presentation state the HUD needs besides the world.
+pub const View = struct {
+    me: u8,
+    spectate: u8,
+    feed: []const FeedEntry,
+    message: []const u8,
+    message_t: f32,
+    ping_ms: f32,
+    status: []const u8,
+};
 
 pub const UiState = struct {
     started: bool = false,
@@ -84,7 +104,7 @@ const GOLD = [3]u8{ 255, 205, 90 };
 
 // ---------------------------------------------------------------------------
 
-pub fn draw(g: *game.Game, ui: *UiState, dt: f32) void {
+pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void {
     W = sapp.widthf();
     H = sapp.heightf();
     S = @max(1.0, H / 900.0);
@@ -105,11 +125,11 @@ pub fn draw(g: *game.Game, ui: *UiState, dt: f32) void {
     if (ui.hitmarker_t > 0) ui.hitmarker_t -= dt;
     if (ui.damage_t > 0) ui.damage_t -= dt;
 
-    const p = g.playerAgent();
-    const view_agent = &g.agents[g.spectate];
+    const p = &g.agents[view.me];
+    const view_agent = &g.agents[view.spectate];
 
-    if (!ui.started) {
-        drawTitle(ui);
+    if (!ui.started or view.status.len > 0) {
+        drawTitle(ui, view.status);
         sgl.end();
         return;
     }
@@ -127,25 +147,24 @@ pub fn draw(g: *game.Game, ui: *UiState, dt: f32) void {
     }
 
     if (view_agent.alive) drawCrosshair(view_agent, ui);
-    drawTopBar(g);
-    drawMinimap(g);
-    drawFeed(g);
+    drawTopBar(g, view);
+    drawMinimap(g, view);
+    drawFeed(g, view);
     if (view_agent.alive) drawVitals(g, view_agent);
-    drawObjective(g, p);
+    drawObjective(g, p, view);
 
-    if (g.message_t > 0) {
-        const a: u8 = @intFromFloat(m.clamp(g.message_t, 0, 1) * 255);
-        _ = a;
-        textCentered(W * 0.5, H * 0.3, GOLD, "{s}", .{g.messageText()});
+    if (view.message_t > 0) {
+        textCentered(W * 0.5, H * 0.3, GOLD, "{s}", .{view.message});
     }
 
     if (!p.alive and g.phase != .match_end) {
-        textCentered(W * 0.5, H - 150 * S, GREY, "SPECTATING {s}  (click to cycle)", .{g.agents[g.spectate].name});
+        textCentered(W * 0.5, H - 150 * S, GREY, "SPECTATING {s}  (click to cycle)", .{g.agents[view.spectate].name()});
     }
+    text(W - tw(12) - 10 * S, H - 100 * S, GREY, "{d:>4.0} ms", .{view.ping_ms});
 
     if (ui.buy_open and g.phase == .buy) drawBuyMenu(g, p);
     if (g.phase == .buy and !ui.buy_open) textCentered(W * 0.5, H * 0.3 + 30 * S, WHITE, "Press B to open the shop", .{});
-    if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g);
+    if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g, view);
 
     if (ui.paused) {
         rect(0, 0, W, H, .{ 0, 0, 0, 0.55 });
@@ -167,7 +186,7 @@ fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
     return false;
 }
 
-fn drawTitle(ui: *UiState) void {
+fn drawTitle(ui: *UiState, status: []const u8) void {
     rect(0, 0, W, H, .{ 0.06, 0.07, 0.1, 1 });
     rect(0, H * 0.24, W, 4 * S, .{ 0.9, 0.35, 0.3, 1 });
     textCentered(W * 0.5, H * 0.3, WHITE, "Z I G R A N T", .{});
@@ -181,7 +200,9 @@ fn drawTitle(ui: *UiState) void {
     };
     for (lines, 0..) |l, i| textCentered(W * 0.5, H * 0.45 + @as(f32, @floatFromInt(i)) * 26 * S, WHITE, "{s}", .{l});
     textCentered(W * 0.5, H * 0.75, GOLD, "Bot difficulty: < {s} >   (LEFT / RIGHT)", .{@tagName(ui.difficulty)});
-    textCentered(W * 0.5, H * 0.8, TEAL, "CLICK TO PLAY", .{});
+    if (status.len > 0) {
+        textCentered(W * 0.5, H * 0.8, GOLD, "{s}", .{status});
+    } else textCentered(W * 0.5, H * 0.8, TEAL, "CLICK TO PLAY  (local practice server)", .{});
 }
 
 fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {
@@ -233,10 +254,10 @@ fn drawScope() void {
     rect(cx - 2 * S, cy - 2 * S, 4 * S, 4 * S, .{ 1, 0.2, 0.2, 1 });
 }
 
-fn drawTopBar(g: *game.Game) void {
+fn drawTopBar(g: *const game.Game, view: *const View) void {
     const cx = W * 0.5;
-    const my = g.agents[g.player].squad;
-    const pt = g.playerTeam();
+    const my = g.agents[view.me].squad;
+    const pt = g.agents[view.me].team;
     const box_w = 120 * S;
     rect(cx - box_w * 0.5, 8 * S, box_w, 52 * S, .{ 0, 0, 0, 0.55 });
     rect(cx - box_w * 0.5 - 60 * S, 8 * S, 56 * S, 52 * S, .{ 0.1, 0.4, 0.45, 0.8 });
@@ -279,7 +300,7 @@ fn drawTopBar(g: *game.Game) void {
     }
 }
 
-fn drawMinimap(g: *game.Game) void {
+fn drawMinimap(g: *const game.Game, view: *const View) void {
     const cs = 5 * S;
     const ox = 12 * S;
     const oy = 12 * S;
@@ -304,7 +325,7 @@ fn drawMinimap(g: *game.Game) void {
             };
         }
     }.f;
-    const pt = g.playerTeam();
+    const pt = g.agents[view.me].team;
     // smokes
     for (g.smokes[0..g.num_smokes]) |s| {
         const q = toMap(s.pos, .{ ox, oy }, cs);
@@ -322,10 +343,10 @@ fn drawMinimap(g: *game.Game) void {
     for (g.agents[0..g.num_agents], 0..) |a, i| {
         if (!a.alive) continue;
         const ally = a.team == pt;
-        if (!ally and a.spotted_t <= 0) continue;
+        if (!ally and a.spotted[@intFromEnum(pt)] <= 0) continue;
         const q = toMap(a.pos, .{ ox, oy }, cs);
         const sz = 3.5 * S;
-        const c: [4]f32 = if (i == g.player) .{ 1, 1, 0.4, 1 } else if (ally) .{ 0.3, 0.9, 0.95, 1 } else .{ 1, 0.3, 0.25, 1 };
+        const c: [4]f32 = if (i == view.me) .{ 1, 1, 0.4, 1 } else if (ally) .{ 0.3, 0.9, 0.95, 1 } else .{ 1, 0.3, 0.25, 1 };
         rect(q[0] - sz, q[1] - sz, sz * 2, sz * 2, c);
         // facing tick
         const d = m.dirFromAngles(a.yaw, 0);
@@ -338,25 +359,25 @@ fn drawMinimap(g: *game.Game) void {
     text(lb[0] - 4 * TS, lb[1] - 4 * TS, GOLD, "B", .{});
 }
 
-fn drawFeed(g: *game.Game) void {
-    const pt = g.playerTeam();
+fn drawFeed(g: *const game.Game, view: *const View) void {
+    const pt = g.agents[view.me].team;
     var y = 14 * S;
-    for (g.feed[0..g.num_feed]) |f| {
+    for (view.feed) |f| {
         const k = &g.agents[f.killer];
         const v = &g.agents[f.victim];
         var buf: [80]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "{s}  {s}{s}  {s}", .{ k.name, wpn.get(f.weapon).name, if (f.head) " HS" else "", v.name }) catch continue;
+        const s = std.fmt.bufPrint(&buf, "{s}  {s}{s}  {s}", .{ k.name(), wpn.get(f.weapon).name, if (f.head) " HS" else "", v.name() }) catch continue;
         const w = tw(s.len) + 12 * S;
-        const involved = f.killer == g.player or f.victim == g.player;
+        const involved = f.killer == view.me or f.victim == view.me;
         rect(W - w - 12 * S, y - 4 * S, w, 8 * TS + 8 * S, if (involved) .{ 0.5, 0.4, 0.1, 0.6 } else .{ 0, 0, 0, 0.45 });
-        text(W - w - 6 * S, y, if (k.team == pt) TEAL else RED, "{s}", .{k.name});
-        text(W - w - 6 * S + tw(k.name.len + 2), y, if (f.head) GOLD else GREY, "{s}{s}", .{ wpn.get(f.weapon).name, if (f.head) " HS" else "" });
-        text(W - 18 * S - tw(v.name.len), y, if (v.team == pt) TEAL else RED, "{s}", .{v.name});
+        text(W - w - 6 * S, y, if (k.team == pt) TEAL else RED, "{s}", .{k.name()});
+        text(W - w - 6 * S + tw(k.name().len + 2), y, if (f.head) GOLD else GREY, "{s}{s}", .{ wpn.get(f.weapon).name, if (f.head) " HS" else "" });
+        text(W - 18 * S - tw(v.name().len), y, if (v.team == pt) TEAL else RED, "{s}", .{v.name()});
         y += 8 * TS + 12 * S;
     }
 }
 
-fn drawVitals(g: *game.Game, a: *const game.Agent) void {
+fn drawVitals(g: *const game.Game, a: *const game.Agent) void {
     _ = g;
     const by = H - 70 * S;
     rect(16 * S, by - 8 * S, 260 * S, 62 * S, .{ 0, 0, 0, 0.45 });
@@ -381,10 +402,10 @@ fn drawVitals(g: *game.Game, a: *const game.Agent) void {
     text(rx + 230 * S, by, if (a.dash > 0) WHITE else GREY, "C {d}", .{a.dash});
 }
 
-fn drawObjective(g: *game.Game, p: *const game.Agent) void {
+fn drawObjective(g: *const game.Game, p: *const game.Agent, view: *const View) void {
     if (!p.alive) return;
     const carrying = switch (g.charge) {
-        .carried => |c| c == g.player,
+        .carried => |c| c == view.me,
         else => false,
     };
     const y = H - 120 * S;
@@ -411,7 +432,7 @@ fn drawObjective(g: *game.Game, p: *const game.Agent) void {
     }
 }
 
-fn drawBuyMenu(g: *game.Game, p: *const game.Agent) void {
+fn drawBuyMenu(g: *const game.Game, p: *const game.Agent) void {
     const pw = 520 * S;
     const ph = (wpn.shop.len + 4) * 30 * S;
     const x = W * 0.5 - pw * 0.5;
@@ -442,13 +463,13 @@ fn drawBuyMenu(g: *game.Game, p: *const game.Agent) void {
     text(x + 20 * S, y + ph - 34 * S, GREY, "Number keys buy  -  B closes", .{});
 }
 
-fn drawScoreboard(g: *game.Game) void {
+fn drawScoreboard(g: *const game.Game, view: *const View) void {
     const pw = 640 * S;
     const ph = 400 * S;
     const x = W * 0.5 - pw * 0.5;
     const y = H * 0.5 - ph * 0.5 + 40 * S;
     rect(x, y, pw, ph, .{ 0.04, 0.05, 0.08, 0.9 });
-    const pt = g.playerTeam();
+    const pt = g.agents[view.me].team;
     text(x + 20 * S, y + 14 * S, GREY, "NAME            K    D    CREDITS", .{});
     var row: f32 = 0;
     inline for (.{ true, false }) |allies| {
@@ -457,9 +478,9 @@ fn drawScoreboard(g: *game.Game) void {
             const ry = y + 46 * S + row * 30 * S;
             const c = if (!a.alive) GREY else if (allies) TEAL else RED;
             if (allies) {
-                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}   {d:>6}", .{ a.name, a.kills, a.deaths, a.credits });
+                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}   {d:>6}", .{ a.name(), a.kills, a.deaths, a.credits });
             } else {
-                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}        -", .{ a.name, a.kills, a.deaths });
+                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}        -", .{ a.name(), a.kills, a.deaths });
             }
             const wn: []const u8 = if (a.primary) |pw2| wpn.get(pw2).name else wpn.get(a.secondary).name;
             text(x + pw - 20 * S - tw(wn.len), ry, GREY, "{s}", .{wn});
@@ -468,6 +489,6 @@ fn drawScoreboard(g: *game.Game) void {
         row += 0.6;
     }
     if (g.phase == .match_end) {
-        textCentered(W * 0.5, y + ph - 40 * S, GOLD, "Match over  -  press ENTER for a new match", .{});
+        textCentered(W * 0.5, y + ph - 40 * S, GOLD, "Match over  -  a new match starts shortly", .{});
     }
 }

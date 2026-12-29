@@ -12,10 +12,19 @@ backend at build time by sokol-shdc.
 ## Run
 
 ```sh
-nix develop          # optional: gives you zig 0.17.1 (+ Linux deps)
-zig build run -Doptimize=ReleaseFast
-zig build test       # headless simulation tests (includes a full bot match)
+nix develop                              # optional: zig 0.17.1 (+ Linux deps)
+zig build -Doptimize=ReleaseFast         # builds zig-out/bin/zigrant and zigrant-server
+zig build test                           # sim, protocol, and real-UDP client/server tests
+
+# practice against bots (client hosts a local server in-process)
+./zig-out/bin/zigrant
+
+# dedicated server + clients
+./zig-out/bin/zigrant-server --port 27015 --difficulty hard
+./zig-out/bin/zigrant --connect 192.168.1.20:27015 --name Neel
 ```
+
+Humans who join take over bot slots; leavers are replaced by bots.
 
 ## Controls
 
@@ -45,32 +54,50 @@ zig build test       # headless simulation tests (includes a full bot match)
 - Economy: 3000 credits for a round win; 1900/2400/2900 on a loss streak;
   200 per kill; 300 for a plant.
 
+## Networking model
+
+- **Authoritative server** at 128 ticks/s. Snapshots go out at 64 Hz. Each one
+  carries quantized world state, your own full-precision state, and every game
+  event you haven't acknowledged yet (events are delivered reliably and in order).
+- **Client prediction**: your agent runs the same `stepAgent` code locally.
+  On each snapshot the client rewinds to the server's state and replays
+  unacknowledged inputs. Small corrections are smoothed out visually.
+- **Deterministic spread**: shot spread is seeded by the command's sequence
+  number, so the tracer you see instantly matches the server's hit test.
+- **Lag compensation**: every command carries the server tick you were looking
+  at. The server rewinds enemy hitboxes (up to 250 ms) before resolving your shot.
+- **Interpolation**: other players are rendered about 40 ms in the past,
+  between two snapshots.
+- **Input buffering**: the server reports how many of your commands it has
+  queued. The client nudges its tick clock so that about one stays buffered,
+  which keeps latency low without stutter.
+- Each input packet repeats the last 8 commands, so one lost packet costs nothing.
+
 ## Code layout
 
-| File | Purpose |
+| Path | Purpose |
 | --- | --- |
-| `src/game.zig` | platform-independent simulation: rounds, economy, movement, shooting, abilities |
-| `src/bots.zig` | bot AI; it emits the same `Cmd` a human produces |
-| `src/map.zig` | ASCII level → collision boxes, raycasts, collide-and-slide, A* |
-| `src/weapons.zig` | weapon stats and the shop |
-| `src/render.zig` | sokol-gfx renderer (level mesh, characters, viewmodel, smokes, effects) |
-| `src/hud.zig` | HUD, minimap, shop, scoreboard |
-| `src/audio.zig` | procedurally synthesized sounds plus a small mixer |
-| `src/main.zig` | window, input → `Cmd`, frame loop |
+| `src/shared/game.zig` | authoritative simulation; `stepAgent` is shared with client prediction |
+| `src/shared/bots.zig` | bot AI (emits the same `Cmd` a human sends) |
+| `src/shared/map.zig` | ASCII level → collision boxes, raycasts, collide-and-slide, A* |
+| `src/shared/weapons.zig` | weapon stats and the shop |
+| `src/shared/net/` | `wire` (byte codec), `protocol` (messages and snapshots), `udp` (sockets) |
+| `src/server/` | `server.zig` (tick loop, clients, jitter buffer) and `main.zig` (dedicated binary) |
+| `src/client/net_client.zig` | connection, prediction/reconciliation, interpolation, events |
+| `src/client/render.zig`, `hud.zig`, `audio.zig` | presentation |
+| `src/client/main.zig` | window, input, session management |
 
-The simulation never touches sokol. Every agent (player or bot) is driven by
-a `Cmd` per tick. That keeps the simulation ready for a later step: a
-dedicated server running `game.zig` and clients sending `Cmd`s.
+The server binary has no graphics dependency.
 
-Dev switches: `ZIGRANT_AUTOSTART=1` skips the title screen.
-`ZIGRANT_AUTOPILOT=1` lets the bot AI drive your character.
+Dev flags: `--practice` skips the title screen, and `--autopilot` lets the bot
+AI drive your agent (handy for soak tests).
 
 ## Roadmap
 
 - Windows / Linux builds: sokol already supports them. They need
   `zig build -Dtarget=x86_64-windows` / `x86_64-linux-gnu` testing (and on
   Linux, the X11/GL/ALSA dev packages from the nix shell).
-- Networked multiplayer: an authoritative server, client prediction, and lag
-  compensation for hitscan.
+- Server-side fog of war (don't send hidden enemies), delta-compressed
+  snapshots, and a match lobby and server browser.
 - More maps, agents with unique ability kits, wall penetration, and settings
   persistence.
