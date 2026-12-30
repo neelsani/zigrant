@@ -34,6 +34,15 @@ pub fn build(b: *std.Build) !void {
         }),
     });
     if (!is_web) b.installArtifact(server_exe);
+    const run_server = b.addRunArtifact(server_exe);
+    run_server.step.dependOn(b.getInstallStep());
+    b.step("server", "Run the dedicated server").dependOn(&run_server.step);
+
+    // -Dserver-only: just the dedicated server and the tests (servers don't
+    // need the client's graphics and sound libraries)
+    const server_only = b.option(bool, "server-only", "Build only the dedicated server") orelse false;
+    addTests(b, target, optimize, is_web, mod_shared, mod_server_lib);
+    if (server_only) return;
 
     // --- client binary
     const dep_sokol = b.dependency("sokol", .{ .target = target, .optimize = optimize });
@@ -108,12 +117,18 @@ pub fn build(b: *std.Build) !void {
     const run_client = b.addRunArtifact(client_exe);
     run_client.step.dependOn(b.getInstallStep());
     b.step("run", "Run the game client").dependOn(&run_client.step);
+}
 
-    const run_server = b.addRunArtifact(server_exe);
-    run_server.step.dependOn(b.getInstallStep());
-    b.step("server", "Run the dedicated server").dependOn(&run_server.step);
-
-    // --- tests: shared sim/protocol + client/server over real loopback UDP
+/// Unit tests (shared sim, protocol, server) and client/server over real
+/// loopback UDP.
+fn addTests(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    is_web: bool,
+    mod_shared: *std.Build.Module,
+    mod_server_lib: *std.Build.Module,
+) void {
     const test_step = b.step("test", "Run unit and networking tests");
     const shared_tests = b.addTest(.{ .root_module = mod_shared });
     test_step.dependOn(&b.addRunArtifact(shared_tests).step);

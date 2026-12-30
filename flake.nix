@@ -71,6 +71,22 @@
         meta.mainProgram = "zigrant";
       };
 
+      # The dedicated server alone (no graphics or sound libraries), for
+      # hosting: what nixosModules.server runs.
+      mkServer = pkgs: pkgs.stdenvNoCC.mkDerivation {
+        pname = "zigrant-server";
+        version = "0.1.0";
+        inherit src;
+        nativeBuildInputs = [ pkgs.zig_0_17.hook ];
+        zigBuildFlags = [ "-Doptimize=ReleaseSafe" "-Dserver-only=true" ];
+        dontSetZigDefaultFlags = true;
+        postConfigure = ''
+          cp -r --no-preserve=mode ${zigDeps pkgs} zig-pkg
+        '';
+        doCheck = true;
+        meta.mainProgram = "zigrant-server";
+      };
+
       # Windows client + server, cross-compiled (D3D11; no extra libs)
       mkWindows = pkgs: pkgs.stdenvNoCC.mkDerivation {
         pname = "zigrant-windows";
@@ -140,11 +156,73 @@
         deps = zigDeps pkgs;
         windows = mkWindows pkgs;
         web = mkWeb pkgs;
+        server = mkServer pkgs;
       } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         portable = mkPortable pkgs;
       });
 
       checks = forAll systems (pkgs: { zigrant = self.packages.${pkgs.system}.zigrant; });
+
+      # The online lobby as a service: services.zigrant-server. It listens
+      # for WebSockets on loopback; put a TLS proxy in front that forwards
+      # wss://<host>/play to it (the homelab's nginx does).
+      nixosModules.server = { config, lib, pkgs, ... }:
+        let cfg = config.services.zigrant-server; in {
+          options.services.zigrant-server = {
+            enable = lib.mkEnableOption "the zigrant lobby server";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.server;
+              description = "The server package.";
+            };
+            listen = lib.mkOption {
+              type = lib.types.str;
+              default = "127.0.0.1:8080";
+              description = "Where it takes WebSocket clients (IP:PORT, path /play; /health answers ok).";
+            };
+            rooms = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 8;
+              description = "Matches running at once.";
+            };
+            difficulty = lib.mkOption {
+              type = lib.types.enum [ "easy" "normal" "hard" ];
+              default = "normal";
+              description = "The bots filling empty slots.";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            systemd.services.zigrant-server = {
+              description = "zigrant lobby server";
+              wantedBy = [ "multi-user.target" ];
+              after = [ "network-online.target" ];
+              wants = [ "network-online.target" ];
+              serviceConfig = {
+                # player records (rank, XP, match history) in /var/lib/zigrant
+                ExecStart = "${lib.getExe cfg.package} --lobby --no-udp --ws ${cfg.listen} --rooms ${toString cfg.rooms} --difficulty ${cfg.difficulty} --data /var/lib/zigrant";
+                DynamicUser = true;
+                StateDirectory = "zigrant";
+                Restart = "always";
+                RestartSec = "2s";
+                # id.neels.dev's signing keys come over HTTPS; Zig reads the
+                # roots from /etc/ssl/certs/ca-certificates.crt (NixOS has it)
+                NoNewPrivileges = true;
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                PrivateTmp = true;
+                PrivateDevices = true;
+                ProtectKernelTunables = true;
+                ProtectKernelModules = true;
+                ProtectControlGroups = true;
+                RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+                RestrictNamespaces = true;
+                LockPersonality = true;
+                MemoryDenyWriteExecute = true;
+                SystemCallArchitectures = "native";
+              };
+            };
+          };
+        };
 
       devShells = forAll systems (pkgs: {
         default = pkgs.mkShell {

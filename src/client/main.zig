@@ -61,6 +61,9 @@ const state = struct {
     var connect_addr: ?udp.Address = null;
     var server_url_buf: [256]u8 = undefined;
     var server_url: []const u8 = DEFAULT_SERVER;
+    /// --online / ?online= / ZIGRANT_ONLINE: quick | create | a room code
+    var online_buf: [16]u8 = undefined;
+    var online_arg: ?[]const u8 = null;
     var auth: authmod.Auth = undefined;
     /// on the title, signed in: a short visit to the lobby for your profile
     var prof_ws: WsClient = undefined;
@@ -205,6 +208,12 @@ fn startSession(kind: Session) void {
     state.r.num_tracers = 0;
     state.r.num_sparks = 0;
     state.r.num_bursts = 0;
+}
+
+fn setOnline(v: []const u8) void {
+    const n = @min(v.len, state.online_buf.len);
+    @memcpy(state.online_buf[0..n], v[0..n]);
+    state.online_arg = state.online_buf[0..n];
 }
 
 fn setServerUrl(url: []const u8) void {
@@ -411,9 +420,8 @@ export fn init() void {
         .clear_value = .{ .r = 0.62, .g = 0.7, .b = 0.8, .a = 1 },
     };
 
-    if (getenv("ZIGRANT_ONLINE")) |v| {
+    if (state.online_arg) |s| {
         // quick | create | a room code: straight into an online match
-        const s = std.mem.span(v);
         const choice: NetClientMod.RoomChoice = if (std.mem.eql(u8, s, "quick"))
             .{ .request = .quick }
         else if (std.mem.eql(u8, s, "create"))
@@ -1209,6 +1217,9 @@ pub fn main(init_: std.process.Init) !void {
                 std.debug.print("invalid address '{s}'\n", .{args[i]});
                 return error.InvalidArgument;
             };
+        } else if (std.mem.eql(u8, a, "--online") and i + 1 < args.len) {
+            i += 1;
+            setOnline(args[i]);
         } else if (std.mem.eql(u8, a, "--server") and i + 1 < args.len) {
             i += 1;
             setServerUrl(args[i]);
@@ -1234,6 +1245,7 @@ pub fn main(init_: std.process.Init) !void {
         }
     }
     if (getenv("ZIGRANT_SERVER")) |v| setServerUrl(std.mem.span(v));
+    if (getenv("ZIGRANT_ONLINE")) |v| setOnline(std.mem.span(v));
     if (getenv("ZIGRANT_AUTOSTART") != null) state.autostart = true;
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
     if (getenv("ZIGRANT_DEMO")) |v| {
