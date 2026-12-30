@@ -24,6 +24,17 @@ zig build test                           # sim, protocol, and real-UDP client/se
 ./zig-out/bin/zigrant --connect 192.168.1.20:27015 --name Neel
 ```
 
+Linux and Windows builds (also what CI runs; tests run in the build):
+
+```sh
+nix build .#zigrant     # Linux client + server, runs zig build test
+nix build .#windows     # cross-compiled zigrant.exe / zigrant-server.exe
+nix build .#portable    # Linux binaries without /nix/store paths (release tarball)
+```
+
+CI is in `.forgejo/workflows/ci.yaml`; each push to `main` replaces the `latest` release.
+
+
 Humans who join take over bot slots; leavers are replaced by bots.
 
 ## Controls

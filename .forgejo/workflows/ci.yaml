@@ -1,0 +1,98 @@
+name: ci
+
+# Every push and pull request: the Linux client and server build in the Nix
+# sandbox and `zig build test` runs (unit tests plus client/server over
+# loopback UDP), the Windows build cross-compiles, and the portable Linux
+# tarball is assembled. On main, one release, `latest`, is replaced with the
+# Linux and Windows archives. (macOS builds need Apple's SDK: build them
+# locally with `nix develop -c zig build -Doptimize=ReleaseFast`.)
+on:
+  # Branches only: the release job recreates the `latest` tag, which must not
+  # start another run.
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: nixos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Setup Attic cache
+        uses: ryanccn/attic-action@dc99f5eb1d5c0495aa26f7b56337b30011fa153e # v0
+        with:
+          endpoint: ${{ secrets.ATTIC_ENDPOINT }}
+          cache: ${{ secrets.ATTIC_CACHE }}
+          token: ${{ secrets.ATTIC_TOKEN }}
+      # .#zigrant's checkPhase is `zig build test`. A "hash mismatch" in
+      # zigrant-zig-deps means build.zig.zon changed: put the printed hash
+      # in flake.nix's zigDeps.
+      - name: build and test
+        run: >-
+          nix build --print-build-logs --max-jobs 1 --cores 4
+          .#zigrant .#windows .#portable
+      - name: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix build .#windows -o result-windows
+          nix build .#portable -o result-portable
+          mkdir -p dist stage/zigrant-windows
+          cp result-windows/bin/*.exe stage/zigrant-windows/
+          cp -rL result-portable/zigrant stage/zigrant-linux-x86_64
+          chmod -R u+w stage
+          for d in stage/*; do cp README.md CREDITS.md "$d/"; done
+          (cd stage && nix shell nixpkgs#zip -c zip -qr ../dist/zigrant-windows-x86_64.zip zigrant-windows)
+          tar -C stage -czf dist/zigrant-linux-x86_64.tar.gz zigrant-linux-x86_64
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -l dist
+      - uses: actions/upload-artifact@v3
+        with:
+          name: zigrant
+          path: dist/
+          retention-days: 14
+
+  # Keep exactly one release, `latest`, pointing at the newest main build.
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: nixos-latest
+    steps:
+      - uses: actions/download-artifact@v3
+        with:
+          name: zigrant
+          path: dist
+      - name: publish latest release
+        shell: bash
+        env:
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          nix shell nixpkgs#coreutils nixpkgs#curl nixpkgs#jq -c bash -euo pipefail -c '
+            api() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
+
+            # Drop the previous release and its tag so only one ever exists.
+            api -X DELETE "$API/releases/tags/latest" || true
+            api -X DELETE "$API/tags/latest" || true
+
+            id=$(api -X POST "$API/releases" -H "Content-Type: application/json" \
+              -d "$(jq -n --arg sha "$SHA" "{
+                tag_name: \"latest\",
+                target_commitish: \$sha,
+                name: \"latest\",
+                prerelease: true,
+                body: \"Zigrant built from \(\$sha).\n\nWindows: unzip and run zigrant.exe.\nLinux (x86_64, glibc 2.36+, X11/XWayland, GL 4.1, PulseAudio or PipeWire): untar and run ./zigrant.\nmacOS: build from source with nix develop -c zig build -Doptimize=ReleaseFast.\nzigrant-server is the dedicated server.\"
+              }")" | jq -r .id)
+
+            for file in dist/*; do
+              echo "uploading $(basename "$file")"
+              api -X POST "$API/releases/$id/assets?name=$(basename "$file")" \
+                -F "attachment=@$file" > /dev/null
+            done
+          '
