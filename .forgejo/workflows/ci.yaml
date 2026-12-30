@@ -38,19 +38,22 @@ jobs:
           .#zigrant .#windows .#portable
       - name: package
         shell: bash
+        # The job container is minimal (no tar or zip), so the packaging runs
+        # in a nix shell.
         run: |
-          set -euo pipefail
           nix build .#windows -o result-windows
           nix build .#portable -o result-portable
-          mkdir -p dist stage/zigrant-windows
-          cp result-windows/bin/*.exe stage/zigrant-windows/
-          cp -rL result-portable/zigrant stage/zigrant-linux-x86_64
-          chmod -R u+w stage
-          for d in stage/*; do cp README.md CREDITS.md "$d/"; done
-          (cd stage && nix shell nixpkgs#zip -c zip -qr ../dist/zigrant-windows-x86_64.zip zigrant-windows)
-          tar -C stage -czf dist/zigrant-linux-x86_64.tar.gz zigrant-linux-x86_64
-          (cd dist && sha256sum * > SHA256SUMS)
-          ls -l dist
+          nix shell nixpkgs#coreutils nixpkgs#gnutar nixpkgs#gzip nixpkgs#zip -c bash -euo pipefail -c '
+            mkdir -p dist stage/zigrant-windows
+            cp result-windows/bin/*.exe stage/zigrant-windows/
+            cp -rL result-portable/zigrant stage/zigrant-linux-x86_64
+            chmod -R u+w stage
+            for d in stage/*; do cp README.md CREDITS.md "$d/"; done
+            (cd stage && zip -qr ../dist/zigrant-windows-x86_64.zip zigrant-windows)
+            tar -C stage -czf dist/zigrant-linux-x86_64.tar.gz zigrant-linux-x86_64
+            (cd dist && sha256sum * > SHA256SUMS)
+            ls -l dist
+          '
       - uses: actions/upload-artifact@v3
         with:
           name: zigrant

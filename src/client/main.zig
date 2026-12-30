@@ -59,6 +59,8 @@ const state = struct {
     var debug_input: bool = false;
     var sens_from_cli: bool = false;
     var debug_ads: bool = false;
+    /// ZIGRANT_DEMO=<skin index>: autopilot footage for the README
+    var demo: bool = false;
     /// equipped skin per weapon (saved), and which still need sending
     var loadout: [wpn.COUNT]u8 = @splat(0);
     var equip_pending: [wpn.COUNT]bool = @splat(false);
@@ -145,6 +147,7 @@ fn startSession() void {
             .port = 0,
             .difficulty = state.ui.difficulty,
             .practice = true,
+            .rich = state.demo,
             .seed = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(state.io))))),
         }) catch |e| {
             setStatus("Failed to start local server: {s}", .{@errorName(e)});
@@ -571,6 +574,7 @@ fn cycleSpectate() void {
 }
 
 export fn frame() void {
+    if (state.demo and sapp.mouseShown()) sapp.showMouse(false);
     const frame_dt: f64 = @min(sapp.frameDuration(), 0.1);
     const dt: f32 = @floatCast(frame_dt);
     const ui = &state.ui;
@@ -940,6 +944,14 @@ pub fn main(init_: std.process.Init) !void {
     }
     if (getenv("ZIGRANT_AUTOSTART") != null) state.autostart = true;
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
+    if (getenv("ZIGRANT_DEMO")) |v| {
+        // a bot plays for you on a rich server; skins are not saved
+        state.demo = true;
+        state.autopilot = true;
+        state.autostart = true;
+        const si = std.fmt.parseInt(u8, std.mem.span(v), 10) catch 0;
+        if (si < skins.skins.len) state.loadout = @splat(si);
+    }
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
     if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;

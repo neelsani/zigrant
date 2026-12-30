@@ -1,114 +1,184 @@
-# Zigrant
+<h1 align="center">Zigrant</h1>
 
-An original 5v5 tactical shooter written in **Zig 0.17.1**. You play
-attack/defend rounds against bots, with a buy-phase economy, hitscan gunplay,
-abilities, and a charge to plant or defuse.
+<p align="center">
+  A 5v5 tactical shooter written from scratch in Zig.
+  <br>
+  <a href="#playing">Playing</a> ·
+  <a href="#building">Building</a> ·
+  <a href="https://git.neels.dev/neelsani/zigrant/releases/tag/latest">Download</a> ·
+  <a href="docs/WEAPONS.md">Weapon data</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
 
-Built on [sokol-zig](https://github.com/floooh/sokol-zig), which handles the window,
-input, graphics and audio. It uses each platform's native graphics API: Metal on
-macOS, D3D11 on Windows and OpenGL on Linux. One GLSL shader is compiled to every
-backend at build time by sokol-shdc.
+<p align="center">
+  <img src="docs/media/gameplay.gif" alt="A round of Zigrant: holding an angle, a headshot, then a firefight" width="720">
+</p>
 
-## Run
+Two teams of five, one side attacking and one defending. Attackers carry a
+charge to one of two sites and plant it; defenders stop them or defuse it.
+You buy guns and shields between rounds with money from the last one, and
+every bullet is hitscan, so standing still and aiming is what wins fights.
+
+There's no engine underneath. The game is about 15k lines of Zig on top of
+[sokol](https://github.com/floooh/sokol) for the window, input, GPU and audio.
+The server is authoritative and runs at 128 ticks per second, the client
+predicts your movement, and shots are checked against where enemies were on
+*your* screen. You can play against bots on your own machine or host a server
+for friends on your network.
+
+The map, guns, sounds, HUD and font are all made for this project. The
+character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
+
+## Playing
+
+Grab a build from the [latest release](https://git.neels.dev/neelsani/zigrant/releases/tag/latest)
+(Windows and Linux), or [build it](#building) yourself; on a Mac that's one
+`nix build`.
 
 ```sh
-nix develop                              # optional: zig 0.17.1 (+ Linux deps)
-zig build -Doptimize=ReleaseFast         # builds zig-out/bin/zigrant and zigrant-server
-zig build test                           # sim, protocol, and real-UDP client/server tests
-
-# practice against bots (client hosts a local server in-process)
-./zig-out/bin/zigrant
-
-# dedicated server + clients
-./zig-out/bin/zigrant-server --port 27015 --difficulty hard
-./zig-out/bin/zigrant --connect 192.168.1.20:27015 --name Neel
+./zigrant                        # title screen; click to play against bots
+./zigrant --practice             # straight into practice
+./zigrant-server --port 27015    # host a match (bots fill the empty slots)
+./zigrant --connect 192.168.1.20:27015 --name you
 ```
 
-Nix packages (CI builds the Linux ones; tests run in the build):
+Practice mode gives you max money, a short buy phase, and instant restarts:
+press Enter to reset the round whenever you like.
 
-```sh
-nix build               # native client + server (macOS or Linux), runs zig build test
-nix build .#windows     # cross-compiled zigrant.exe / zigrant-server.exe
-nix build .#portable    # Linux binaries without /nix/store paths (release tarball)
-```
-
-CI is in `.forgejo/workflows/ci.yaml`; each push to `main` replaces the `latest` release.
-
-
-Humans who join take over bot slots; leavers are replaced by bots.
-
-## Controls
-
-| Key | Action |
+| Key | |
 | --- | --- |
-| WASD | move (stop moving for first-shot accuracy) |
-| Shift | walk (silent: bots can't hear you) |
-| Ctrl | crouch |
-| Space | jump |
-| LMB / RMB | fire / aim (scope on the Longshot) |
+| WASD | move. You're only accurate when you've stopped, so tap the opposite key to stop quickly |
+| Shift / Ctrl / Space | walk (silent), crouch, jump |
+| Mouse 1 / Mouse 2 | fire / aim down sights (scope on snipers) |
 | R | reload |
-| 1 / 2 | primary / sidearm |
-| B | shop (buy phase), then number keys to buy |
-| Q / E / C | Haze smoke / Flare flash / dash |
-| F (hold) | plant (attack, on site) / defuse (defend) |
+| 1 / 2 / 3 | primary, sidearm, knife |
+| B | shop, during the buy phase |
+| Q / E / C | smoke, flash, dash |
+| F (hold) | plant or defuse |
 | G | drop the charge |
+| Y | inspect your gun |
 | Tab | scoreboard |
-| Esc | pause; `-` / `=` change sensitivity |
+| Esc | pause: sensitivity (`-` / `=`, Shift for big steps), X for crosshair, V for skins |
 
-## Rules
+### Aim that carries over
 
-- 5v5, first to 7 rounds. Sides swap after round 6.
-- Each round has a 15 s buy phase (behind spawn barriers) and 100 s of play.
-- Attackers win by eliminating the defenders or by detonating the charge
-  (40 s after the plant). Defenders win by eliminating the attackers before a
-  plant, by defusing (7 s), or when time runs out.
-- Economy: 3000 credits for a round win; 1900/2400/2900 on a loss streak;
-  200 per kill; 300 for a plant.
+Sensitivity uses 0.07° of yaw per mouse count and a fixed 103° horizontal FOV,
+the same as Valorant, so a Valorant sensitivity works here unchanged
+(`--sens 0.4`, or in the pause menu) and your flicks travel the same distance.
+Coming from a game that uses 0.022° per count (CS, Apex), multiply your
+sensitivity there by 0.314. Scoped sensitivity is separate (`--scoped-sens`). Settings are saved
+to `~/.zigrant_settings`.
 
-## Networking model
+### Guns
 
-- **Authoritative server** at 128 ticks/s. Snapshots go out at 64 Hz. Each one
-  carries quantized world state, your own full-precision state, and every game
-  event you haven't acknowledged yet (events are delivered reliably and in order).
-- **Client prediction**: your agent runs the same `stepAgent` code locally.
-  On each snapshot the client rewinds to the server's state and replays
-  unacknowledged inputs. Small corrections are smoothed out visually.
-- **Deterministic spread**: shot spread is seeded by the command's sequence
-  number, so the tracer you see instantly matches the server's hit test.
-- **Lag compensation**: every command carries the server tick you were looking
-  at. The server rewinds enemy hitboxes (up to 250 ms) before resolving your shot.
-- **Interpolation**: other players are rendered about 40 ms in the past,
-  between two snapshots.
-- **Input buffering**: the server reports how many of your commands it has
-  queued. The client nudges its tick clock so that about one stays buffered,
-  which keeps latency low without stutter.
-- Each input packet repeats the last 8 commands, so one lost packet costs nothing.
+There are twenty guns and a knife across sidearms, SMGs, shotguns, rifles,
+snipers and machine guns. Each one has its own damage falloff, fire rate,
+spread, recoil, penetration and movement speed. The numbers and where they
+came from are in [docs/WEAPONS.md](docs/WEAPONS.md).
 
-## Code layout
+<p align="center">
+  <img src="docs/media/shop.jpg" alt="The buy menu" width="49%">
+  <img src="docs/media/scope.gif" alt="Scoping in with a sniper" width="49%">
+</p>
 
-| Path | Purpose |
+Moving while you shoot makes you inaccurate, and so does jumping. Landing from
+a jump costs you a moment of accuracy too. Rifles have an open sight when you
+aim; anything with 1.5x zoom or more goes to a full scope.
+
+### Skins
+
+Skins are purely cosmetic. Each collection changes the gun's finish and trim,
+and the higher tiers add glowing trim, coloured tracers and muzzle flashes, an
+extra layer on the gunshot sound, kill sounds that rise with each kill in a
+round, a kill banner, and an effect when your kill ends the round. Open the
+collection from the title screen or the pause menu with V. Everyone in the
+match sees what you equip.
+
+<p align="center">
+  <img src="docs/media/collection.jpg" alt="The skin collection screen" width="720">
+</p>
+
+## Building
+
+You need [Zig 0.17.1](https://ziglang.org/download/). Nix users can get it, and
+the Linux libraries, from the dev shell.
+
+```sh
+nix develop                          # optional
+zig build -Doptimize=ReleaseFast     # zig-out/bin/zigrant and zigrant-server
+zig build test                       # simulation, protocol, and real UDP client/server tests
+```
+
+On Linux you'll need the X11, GL and PulseAudio (or PipeWire's Pulse shim)
+development packages. The dev shell has them.
+
+With Nix you can also build packages that run the tests as part of the build:
+
+```sh
+nix build               # this machine (macOS or Linux)
+nix build .#windows     # zigrant.exe and zigrant-server.exe, cross-compiled
+nix build .#portable    # Linux binaries that run outside Nix (glibc 2.36+)
+```
+
+Graphics go through Metal on macOS, Direct3D 11 on Windows and OpenGL 4.1 on
+Linux. One set of GLSL shaders is compiled for all three at build time.
+
+CI runs on every push (`.forgejo/workflows/ci.yaml`) and replaces the `latest`
+release with fresh Windows and Linux builds whenever `main` changes.
+
+## How it works
+
+The server owns the game. Clients send their inputs 128 times a second and get
+snapshots back 64 times a second. A few details:
+
+- **Prediction.** Your client runs the exact same movement code as the server
+  (`stepAgent` in `src/shared/game.zig`), so you move the instant you press a
+  key. When a snapshot arrives the client rewinds to the server's answer and
+  replays the inputs it hasn't heard back about yet. Small differences get
+  smoothed out instead of snapping.
+- **Lag compensation.** Every input carries the server tick you were looking
+  at. When you fire, the server moves everyone back to where they were on your
+  screen (up to 250 ms) before checking the hit.
+- **Matching spread.** Random spread is seeded from the input's sequence number,
+  so the tracer your client draws right away goes where the server's shot went.
+- **Reliable events.** Kills, shots, plants and so on ride along in every
+  snapshot until you acknowledge them, so nothing gets lost to a dropped packet.
+  Each input packet also repeats your last 8 inputs for the same reason.
+- **Interpolation.** Other players are drawn about 40 ms behind, between two
+  snapshots, so they move smoothly.
+
+Bots produce the same input commands a player does, so humans can take over a
+bot's slot mid-match and a player who leaves gets a bot back.
+
+| Path | |
 | --- | --- |
-| `src/shared/game.zig` | authoritative simulation; `stepAgent` is shared with client prediction |
-| `src/shared/bots.zig` | bot AI (emits the same `Cmd` a human sends) |
-| `src/shared/map.zig` | ASCII level → collision boxes, raycasts, collide-and-slide, A* |
-| `src/shared/weapons.zig` | weapon stats and the shop |
-| `src/shared/net/` | `wire` (byte codec), `protocol` (messages and snapshots), `udp` (sockets) |
-| `src/server/` | `server.zig` (tick loop, clients, jitter buffer) and `main.zig` (dedicated binary) |
-| `src/client/net_client.zig` | connection, prediction/reconciliation, interpolation, events |
-| `src/client/render.zig`, `hud.zig`, `audio.zig` | presentation |
-| `src/client/main.zig` | window, input, session management |
+| `src/shared/game.zig` | the simulation: movement, guns, rounds, economy |
+| `src/shared/bots.zig` | bot AI |
+| `src/shared/weapons.zig` | gun stats and the shop |
+| `src/shared/skins.zig` | skin collections |
+| `src/shared/map.zig` | the map from an ASCII layout, collision, raycasts, pathfinding |
+| `src/shared/net/` | byte codec, message formats, UDP sockets |
+| `src/server/` | tick loop, client handling, and the dedicated server binary |
+| `src/client/net_client.zig` | prediction, reconciliation, interpolation |
+| `src/client/render.zig`, `gfx/` | renderer, procedural gun models, characters |
+| `src/client/hud.zig`, `audio.zig` | HUD and synthesized sound |
+| `src/client/main.zig` | window, input, settings |
 
-The server binary has no graphics dependency.
+The server doesn't link any graphics code.
 
-Dev flags: `--practice` skips the title screen, and `--autopilot` lets the bot
-AI drive your agent (handy for soak tests).
+## Status
 
-## Roadmap
+It's playable, and a full match against bots works. Things that aren't done
+yet:
 
-- Windows / Linux builds: sokol already supports them. They need
-  `zig build -Dtarget=x86_64-windows` / `x86_64-linux-gnu` testing (and on
-  Linux, the X11/GL/ALSA dev packages from the nix shell).
-- Server-side fog of war (don't send hidden enemies), delta-compressed
-  snapshots, and a match lobby and server browser.
-- More maps, agents with unique ability kits, wall penetration, and settings
-  persistence.
+- There's one map, and one ability kit everyone shares.
+- The server sends every player's position to every client (no fog of war),
+  and snapshots aren't delta-compressed.
+- There's no lobby or server browser; you connect by address.
+- The Windows build cross-compiles in CI but hasn't had much play time on real
+  Windows machines.
+- Some movement and recoil numbers are fitted by hand rather than measured.
+  [docs/WEAPONS.md](docs/WEAPONS.md) says which.
+
+For debugging, `--autopilot` hands your player to the bot AI. The GIFs above
+were recorded that way.

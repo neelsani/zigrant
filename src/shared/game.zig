@@ -656,6 +656,8 @@ pub const Game = struct {
     /// round restarts shortly after a human dies, short end/buy phases, and
     /// a human can skip the buy phase or restart the round at will.
     practice: bool = false,
+    /// demo footage: everyone can afford a full buy every round
+    rich: bool = false,
     practice_restart_t: f32 = 0,
 
     pub fn init(seed: u64, difficulty: Difficulty) Game {
@@ -730,6 +732,9 @@ pub const Game = struct {
                 a.alive = true; // avoids the dead-agent loadout reset below
                 a.credits = MAX_CREDITS;
             }
+        };
+        if (g.rich) for (g.agents[0..g.num_agents]) |*a| {
+            a.credits = MAX_CREDITS;
         };
         g.num_smokes = 0;
         g.num_projectiles = 0;
@@ -928,6 +933,10 @@ pub const Game = struct {
 
         for (0..g.num_agents) |i| {
             const a = &g.agents[i];
+            // skins apply for autopilot clients too (their other input is ignored)
+            if (a.controller != .human) if (cmds[i].equip) |eq| {
+                if (eq[0] < wpn.COUNT and eq[1] < skinsmod.skins.len) a.skins[eq[0]] = eq[1];
+            };
             if (!a.alive) {
                 a.death_t += dt;
                 continue;

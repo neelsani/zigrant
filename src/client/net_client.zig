@@ -250,6 +250,14 @@ pub const NetClient = struct {
             me.controller = controller;
             me.pos = c.pred_prev_pos.lerp(c.pred.pos, c.tickAlpha()).add(c.pred_error);
             c.pred_error = c.pred_error.scale(@exp(-frame_dt * 12));
+        } else {
+            // autopilot: not predicted, but the HUD still needs our private state
+            const me = &c.world.agents[c.agent];
+            const p = &c.snap.private;
+            me.mag = p.mag;
+            me.reserve = p.reserve;
+            me.reload_t = p.reload_t;
+            me.credits = p.credits;
         }
         for (c.world.agents[0..c.world.num_agents]) |*ag| {
             if (ag.muzzle_t > 0) ag.muzzle_t = @max(0, ag.muzzle_t - frame_dt);

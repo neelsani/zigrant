@@ -60,6 +60,8 @@ pub const Options = struct {
     seed: u64 = 0,
     /// practice rules (instant restarts, max credits); local practice only
     practice: bool = false,
+    /// everyone gets max credits each round (demo recording)
+    rich: bool = false,
 };
 
 pub const Server = struct {
@@ -79,6 +81,7 @@ pub const Server = struct {
             .sock = try udp.Socket.open(io, addr),
             .g = game.Game.init(opts.seed, opts.difficulty),
         };
+        s.g.rich = opts.rich;
         if (opts.practice) {
             s.g.practice = true;
             s.g.restartMatch(); // re-run round setup with practice rules
