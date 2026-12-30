@@ -103,7 +103,7 @@ pub fn load() !Arrays {
         for (&lin_lut, 0..) |*v, i| v.* = std.math.pow(f32, @as(f32, @floatFromInt(i)) / 255.0, 2.2);
         lut_ready = true;
     }
-    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    var arena: std.heap.ArenaAllocator = .init(@import("shared").heap);
     defer arena.deinit();
     const a = arena.allocator();
     const layer_bytes = SIZE * SIZE * 4;

@@ -304,15 +304,56 @@ pub fn seqNewer32(a: u32, b: u32) bool {
     return a != b and (a -% b) < 0x8000_0000;
 }
 
-/// Run a server on its own thread (used by the client for local practice).
-pub const LocalServer = struct {
+/// Local practice server for the client: its own thread natively; in the
+/// browser (no threads without special page headers) the client calls
+/// `pump` every frame instead.
+pub const LocalServer = if (udp.is_web) WebLocalServer else ThreadLocalServer;
+
+const WebLocalServer = struct {
+    server: Server,
+    next: i96 = 0,
+    running: bool = false,
+
+    pub fn start(self: *WebLocalServer, opts: Options) !void {
+        var o = opts;
+        o.local_only = true;
+        try self.server.init(undefined, o);
+        self.next = udp.nowNs(undefined);
+        self.running = true;
+    }
+
+    /// Handle queued packets and run every tick that's due.
+    pub fn pump(self: *WebLocalServer) void {
+        if (!self.running) return;
+        const s = &self.server;
+        const tick_ns: i96 = std.time.ns_per_s / game.TICK_RATE;
+        const now = udp.nowNs(undefined);
+        if (now - self.next > tick_ns * 16) self.next = now - tick_ns; // tab was hidden
+        while (self.next <= now) {
+            s.pumpPackets();
+            s.tick();
+            self.next += tick_ns;
+        }
+        s.pumpPackets();
+    }
+
+    pub fn shutdown(self: *WebLocalServer) void {
+        if (!self.running) return;
+        self.server.deinit();
+        self.running = false;
+    }
+};
+
+const ThreadLocalServer = struct {
     threaded: std.Io.Threaded,
     server: Server,
     stop: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
 
+    pub fn pump(_: *ThreadLocalServer) void {}
+
     /// `self` must stay at a fixed address while running.
-    pub fn start(self: *LocalServer, opts: Options) !void {
+    pub fn start(self: *ThreadLocalServer, opts: Options) !void {
         self.threaded = .init(std.heap.page_allocator, .{});
         self.stop = .init(false);
         var o = opts;
@@ -321,7 +362,7 @@ pub const LocalServer = struct {
         self.thread = try std.Thread.spawn(.{}, Server.run, .{ &self.server, &self.stop });
     }
 
-    pub fn shutdown(self: *LocalServer) void {
+    pub fn shutdown(self: *ThreadLocalServer) void {
         if (self.thread) |t| {
             self.stop.store(true, .release);
             t.join();

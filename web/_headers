@@ -1,0 +1,5 @@
+# File names don't change between deploys, so browsers revalidate (cheap:
+# the ETag matches until the next deploy) instead of running a stale build.
+/*
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff

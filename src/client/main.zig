@@ -269,13 +269,32 @@ fn settingsPath(buf: []u8) ?[*:0]const u8 {
     return @ptrCast(p.ptr);
 }
 
-fn loadSettings() void {
+const is_web = @import("builtin").os.tag == .emscripten;
+// web/storage.js: settings live in localStorage in the browser
+extern fn zigrant_settings_load(buf: [*]u8, cap: usize) usize;
+extern fn zigrant_settings_save(ptr: [*]const u8, len: usize) void;
+
+fn readSettings(buf: []u8) usize {
+    if (is_web) return zigrant_settings_load(buf.ptr, buf.len);
+    var pb: [512]u8 = undefined;
+    const path = settingsPath(&pb) orelse return 0;
+    const f = fopen(path, "rb") orelse return 0;
+    defer _ = fclose(f);
+    return fread(buf.ptr, 1, buf.len, f);
+}
+
+fn writeSettings(s: []const u8) void {
+    if (is_web) return zigrant_settings_save(s.ptr, s.len);
     var pb: [512]u8 = undefined;
     const path = settingsPath(&pb) orelse return;
-    const f = fopen(path, "rb") orelse return;
+    const f = fopen(path, "wb") orelse return;
     defer _ = fclose(f);
+    _ = fwrite(s.ptr, 1, s.len, f);
+}
+
+fn loadSettings() void {
     var buf: [2048]u8 = undefined;
-    const n = fread(&buf, 1, buf.len, f);
+    const n = readSettings(&buf);
     var it = std.mem.tokenizeAny(u8, buf[0..n], " \r\n");
     while (it.next()) |k| {
         const v = it.next() orelse break;
@@ -296,8 +315,6 @@ fn loadSettings() void {
 }
 
 fn saveSettings() void {
-    var pb: [512]u8 = undefined;
-    const path = settingsPath(&pb) orelse return;
     var buf: [2048]u8 = undefined;
     var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair }) catch return).len;
     for (std.enums.values(wpn.WeaponId)) |wid| {
@@ -305,11 +322,10 @@ fn saveSettings() void {
         if (si == 0) continue;
         len += (std.fmt.bufPrint(buf[len..], "skin {s} {d}\n", .{ @tagName(wid), si }) catch break).len;
     }
-    const s = buf[0..len];
-    const f = fopen(path, "wb") orelse return;
-    defer _ = fclose(f);
-    _ = fwrite(s.ptr, 1, s.len, f);
+    writeSettings(buf[0..len]);
 }
+
+var web_was_locked = false;
 
 const FpsState = struct { acc: f32 = 0, n: u32 = 0, fps: f32 = 0, ms: f32 = 0 };
 var fps_state: FpsState = .{};
@@ -575,6 +591,20 @@ fn cycleSpectate() void {
 
 export fn frame() void {
     if (state.demo and sapp.mouseShown()) sapp.showMouse(false);
+    // browser: the practice server runs in this page, ticked from here
+    if (state.mode == .practice) state.local.pump();
+    // browser: Esc releases the mouse before the game sees the key, so
+    // losing the pointer lock mid-game pauses
+    if (is_web) {
+        const locked = sapp.mouseLocked();
+        if (web_was_locked and !locked and state.ui.started and !state.ui.paused and !state.autopilot) {
+            state.ui.paused = true;
+            state.keys = @splat(false);
+            state.mouse_l = false;
+            state.mouse_r = false;
+        }
+        web_was_locked = locked;
+    }
     const frame_dt: f64 = @min(sapp.frameDuration(), 0.1);
     const dt: f32 = @floatCast(frame_dt);
     const ui = &state.ui;

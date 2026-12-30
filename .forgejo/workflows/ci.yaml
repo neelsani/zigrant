@@ -5,7 +5,8 @@ name: ci
 # loopback UDP), the Windows build cross-compiles, and the portable Linux
 # binaries are collected. On main, one release, `latest`, is replaced with
 # the Windows and Linux binaries plus the macOS ones built by the GitHub
-# mirror (the runners here are Linux).
+# mirror (the runners here are Linux), and the browser build is deployed to
+# https://zigrant.neels.dev.
 on:
   # Branches only: the release job recreates the `latest` tag, which must not
   # start another run.
@@ -35,7 +36,7 @@ jobs:
       - name: build and test
         run: >-
           nix build --print-build-logs --max-jobs 1 --cores 4
-          .#zigrant .#windows .#portable
+          .#zigrant .#windows .#portable .#web
       - name: package
         shell: bash
         # Bare binaries (assets are embedded, so each is a single file). The
@@ -57,6 +58,38 @@ jobs:
           name: zigrant
           path: dist/
           retention-days: 14
+
+  # The browser build at https://zigrant.neels.dev: a Cloudflare Worker that
+  # only serves static files (wrangler.jsonc). Main only, after the build and
+  # tests pass. The token (secrets.CLOUDFLARE_API_TOKEN) can edit Workers on
+  # the account and Workers routes / DNS on neels.dev, nothing else.
+  web:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: nixos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Setup Attic cache
+        uses: ryanccn/attic-action@dc99f5eb1d5c0495aa26f7b56337b30011fa153e # v0
+        with:
+          endpoint: ${{ secrets.ATTIC_ENDPOINT }}
+          cache: ${{ secrets.ATTIC_CACHE }}
+          token: ${{ secrets.ATTIC_TOKEN }}
+      - name: deploy to Cloudflare
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SHA: ${{ github.sha }}
+        run: |
+          nix build .#web -o result-web
+          nix shell nixpkgs#coreutils nixpkgs#wrangler -c bash -euo pipefail -c '
+            cp -rL result-web site
+            chmod -R u+w site
+            ls -l site
+            export HOME=$(mktemp -d)  # wrangler writes its config and logs here
+            wrangler deploy --message "zigrant ${SHA:0:7}"
+          '
 
   # Keep exactly one release, `latest`, pointing at the newest main build.
   release:

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no">
+    <title>Zigrant</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
+      #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border: 0; outline: none; }
+      #status {
+        position: absolute; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 14px;
+        color: #c9ccd3; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace;
+        letter-spacing: 0.12em; text-transform: uppercase; pointer-events: none;
+      }
+      #status b { font-size: 42px; letter-spacing: 0.08em; color: #f1f2f5; }
+      #bar { width: 240px; height: 3px; background: #262a33; }
+      #fill { width: 0; height: 100%; background: #e2574c; transition: width 0.2s; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+    <div id="status"><b>ZIGRANT</b><span id="msg">loading</span><div id="bar"><div id="fill"></div></div></div>
+    <script>
+      var statusEl = document.getElementById('status');
+      var Module = {
+        canvas: document.getElementById('canvas'),
+        // zigrant.html?practice&autopilot -> --practice --autopilot
+        arguments: location.search.slice(1).split('&').filter(Boolean).map(function (a) { return '--' + decodeURIComponent(a); }),
+        print: function () { console.log(Array.prototype.join.call(arguments, ' ')); },
+        printErr: function () { console.error(Array.prototype.join.call(arguments, ' ')); },
+        setStatus: function (text) {
+          // emscripten reports "Downloading data... (x/y)"
+          var m = /\((\d+(?:\.\d+)?)\/(\d+)\)/.exec(text || '');
+          if (m) document.getElementById('fill').style.width = (100 * m[1] / m[2]) + '%';
+          if (!text) statusEl.style.display = 'none';
+        },
+        monitorRunDependencies: function (left) {
+          if (left === 0) statusEl.style.display = 'none';
+        },
+        onRuntimeInitialized: function () { statusEl.style.display = 'none'; },
+      };
+      window.onerror = function (msg) {
+        document.getElementById('msg').textContent = 'error: ' + msg;
+        statusEl.style.display = 'flex';
+      };
+    </script>
+    {{{ SCRIPT }}}
+  </body>
+</html>

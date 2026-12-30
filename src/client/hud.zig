@@ -295,15 +295,22 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
         "F        plant / defuse",
         "TAB      scores",
     };
-    for (lines, 0..) |l, i| text(x, H * 0.44 + @as(f32, @floatFromInt(i)) * 22 * S, .{ 215, 220, 228 }, "{s}", .{l});
-    text(x, H * 0.8, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
-    keyHint(x + 90 * S, H * 0.85 + 44 * S, "V", "COLLECTION", .{});
+    // the list and everything under it stack downward, so short windows
+    // don't overlap (the block moves up as far as the subtitle allows)
+    const n: f32 = @floatFromInt(lines.len);
+    const block = n * 22 * S + 26 * S + 46 * S + 44 * S;
+    const top = @max(H * 0.25 + 104 * S, @min(H * 0.44, H - 30 * S - block));
+    for (lines, 0..) |l, i| text(x, top + @as(f32, @floatFromInt(i)) * 22 * S, .{ 215, 220, 228 }, "{s}", .{l});
+    const bots_y = top + n * 22 * S + 10 * S;
+    text(x, bots_y, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
+    const play_y = bots_y + 46 * S;
     if (status.len > 0) {
-        text(x, H * 0.85, GOLD, "{s}", .{status});
+        text(x, play_y, GOLD, "{s}", .{status});
     } else {
-        rect(x - 8 * S, H * 0.85 - 10 * S, 300 * S, 36 * S, .{ 0.95, 0.38, 0.32, 0.92 });
-        vf.draw(x + 8 * S, H * 0.85 - 1 * S, .{ .size = 16 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, "CLICK TO PLAY");
+        rect(x - 8 * S, play_y - 10 * S, 300 * S, 36 * S, .{ 0.95, 0.38, 0.32, 0.92 });
+        vf.draw(x + 8 * S, play_y - 1 * S, .{ .size = 16 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, "CLICK TO PLAY");
     }
+    keyHint(x + 90 * S, play_y + 44 * S, "V", "COLLECTION", .{});
 }
 
 /// Crosshair profiles (pause menu: X cycles). Sizes are in UI pixels and

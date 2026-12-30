@@ -103,7 +103,7 @@ const Light = struct { p: Vec3, c: [3]f32, r: f32 };
 
 var dyn_verts: [160_000]mesh.Vertex = undefined;
 var skin_verts: [game.MAX_AGENTS * 9000]mesh.Vertex = undefined;
-var rig_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+var rig_arena: std.heap.ArenaAllocator = .init(@import("shared").heap);
 var dyn_idx: [320_000]u32 = undefined;
 
 fn lerp(a: f32, b: f32, t: f32) f32 {

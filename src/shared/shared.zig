@@ -18,3 +18,8 @@ test {
     _ = net.wire;
     _ = net.protocol;
 }
+
+/// Allocator for big one-off buffers. In the browser this must be the C
+/// allocator: Zig's page allocator grows wasm memory behind Emscripten's
+/// malloc, and the two heaps end up overlapping.
+pub const heap = if (@import("builtin").os.tag == .emscripten) @import("std").heap.c_allocator else @import("std").heap.page_allocator;

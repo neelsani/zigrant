@@ -19,7 +19,7 @@
       src = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
-          ./build.zig ./build.zig.zon ./src ./assets ./third_party
+          ./build.zig ./build.zig.zon ./src ./assets ./third_party ./web
         ];
       };
 
@@ -88,6 +88,43 @@
         dontFixup = true;
       };
 
+      # Browser build (practice vs bots; the server runs inside the page):
+      # zigrant.html/.js/.wasm. Uses nixpkgs' emscripten in place of the
+      # emsdk download sokol's build would do.
+      mkWeb = pkgs: pkgs.stdenvNoCC.mkDerivation {
+        pname = "zigrant-web";
+        version = "0.1.0";
+        inherit src;
+        nativeBuildInputs = [ pkgs.zig_0_17.hook pkgs.emscripten pkgs.python3 ]
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+        buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.stdenv.cc.cc.lib ];
+        zigBuildFlags = [ "-Doptimize=ReleaseFast" "-Dtarget=wasm32-emscripten" "-Dsystem-emsdk=true" ];
+        dontSetZigDefaultFlags = true;
+        postConfigure = ''
+          cp -r --no-preserve=mode ${zigDeps pkgs} zig-pkg
+          chmod +x zig-pkg/*/bin/*/sokol-shdc* 2>/dev/null || true
+          ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "autoPatchelf zig-pkg 2>/dev/null || true"}
+          # an emsdk-shaped folder: tools from nixpkgs, a writable copy of
+          # its prebuilt cache (system headers and libraries)
+          em=$(echo zig-pkg/N-V-*/)upstream/emscripten
+          rm -rf "$em" && mkdir -p "$em"
+          for t in emcc emrun em++ emar emranlib; do ln -s ${pkgs.emscripten}/bin/$t "$em/$t"; done
+          cp -r --no-preserve=mode ${pkgs.emscripten}/share/emscripten/cache "$em/cache"
+          export EM_CACHE=$PWD/$em/cache
+          export HOME=$TMPDIR
+        '';
+        installPhase = ''
+          runHook preInstall
+          zig build install $zigBuildFlags --prefix $TMPDIR/out
+          mkdir -p $out
+          cp $TMPDIR/out/web/zigrant.wasm $TMPDIR/out/web/zigrant.js $out/
+          cp $TMPDIR/out/web/zigrant.html $out/index.html
+          cp web/_headers $out/_headers
+          runHook postInstall
+        '';
+        dontFixup = true;
+      };
+
       # Linux release tarball: the Nix build with its store paths removed,
       # so it runs on any glibc distro with X11, GL and PulseAudio/PipeWire.
       mkPortable = pkgs: pkgs.runCommand "zigrant-linux-portable" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -102,6 +139,7 @@
         default = zigrant;
         deps = zigDeps pkgs;
         windows = mkWindows pkgs;
+        web = mkWeb pkgs;
       } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         portable = mkPortable pkgs;
       });

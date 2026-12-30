@@ -4,6 +4,9 @@ const sokol = @import("sokol");
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // `zig build -Dtarget=wasm32-emscripten` builds the browser version
+    // (practice against bots, with the server running inside the page)
+    const is_web = target.result.os.tag == .emscripten;
 
     // --- shared simulation + protocol (no graphics)
     const mod_shared = b.createModule(.{
@@ -30,7 +33,7 @@ pub fn build(b: *std.Build) !void {
             .imports = &.{.{ .name = "shared", .module = mod_shared }},
         }),
     });
-    b.installArtifact(server_exe);
+    if (!is_web) b.installArtifact(server_exe);
 
     // --- client binary
     const dep_sokol = b.dependency("sokol", .{ .target = target, .optimize = optimize });
@@ -41,34 +44,65 @@ pub fn build(b: *std.Build) !void {
         .shdc_dep = dep_sokol.builder.dependency("shdc", .{}),
         .input = "src/client/shaders/world.glsl",
         .output = "shader.zig",
-        .slang = .{ .glsl410 = true, .metal_macos = true, .hlsl5 = true },
+        .slang = .{ .glsl410 = true, .glsl300es = true, .metal_macos = true, .hlsl5 = true },
     });
     const mod_post = try sokol.shdc.createModule(b, "post_shader", mod_sokol, .{
         .shdc_dep = dep_sokol.builder.dependency("shdc", .{}),
         .input = "src/client/shaders/post.glsl",
         .output = "post_shader.zig",
-        .slang = .{ .glsl410 = true, .metal_macos = true, .hlsl5 = true },
+        .slang = .{ .glsl410 = true, .glsl300es = true, .metal_macos = true, .hlsl5 = true },
     });
     const mod_assets = b.createModule(.{ .root_source_file = b.path("assets/assets.zig") });
-    const client_exe = b.addExecutable(.{
-        .name = "zigrant",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/client/main.zig"),
+    const mod_client = b.createModule(.{
+        .root_source_file = b.path("src/client/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "sokol", .module = mod_sokol },
+            .{ .name = "shader", .module = mod_shd },
+            .{ .name = "post_shader", .module = mod_post },
+            .{ .name = "assets", .module = mod_assets },
+            .{ .name = "shared", .module = mod_shared },
+            .{ .name = "server", .module = mod_server_lib },
+        },
+    });
+    mod_client.addCSourceFile(.{ .file = b.path("third_party/stb/stb_image_impl.c"), .flags = &.{ "-O2", "-fno-sanitize=undefined" } });
+    mod_client.addIncludePath(b.path("third_party/stb"));
+    mod_client.link_libc = true;
+
+    if (is_web) {
+        // Zig code becomes a static library; emcc links it with sokol into
+        // zig-out/web/zigrant.{html,js,wasm}
+        const emsdk = dep_sokol.builder.dependency("emsdk", .{});
+        // -Dsystem-emsdk: the emsdk folder already holds a toolchain (the Nix
+        // package fills it from nixpkgs' emscripten), so don't download one
+        const system_emsdk = b.option(bool, "system-emsdk", "Use the emscripten already in the emsdk package folder") orelse false;
+        const emsdk_setup = if (system_emsdk) &b.addSystemCommand(&.{"true"}).step else sokol.emSdkInstallStep(b, emsdk, .{});
+        mod_client.addSystemIncludePath(emsdk.path("upstream/emscripten/cache/sysroot/include"));
+        const client_lib = b.addLibrary(.{ .name = "zigrant", .root_module = mod_client });
+        client_lib.step.dependOn(emsdk_setup);
+        const link = try sokol.emLinkStep(b, .{
+            .lib_main = client_lib,
             .target = target,
             .optimize = optimize,
-            .imports = &.{
-                .{ .name = "sokol", .module = mod_sokol },
-                .{ .name = "shader", .module = mod_shd },
-                .{ .name = "post_shader", .module = mod_post },
-                .{ .name = "assets", .module = mod_assets },
-                .{ .name = "shared", .module = mod_shared },
-                .{ .name = "server", .module = mod_server_lib },
-            },
-        }),
-    });
-    client_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb/stb_image_impl.c"), .flags = &.{"-O2"} });
-    client_exe.root_module.addIncludePath(b.path("third_party/stb"));
-    client_exe.root_module.link_libc = true;
+            .emsdk = emsdk,
+            .use_webgl2 = true,
+            .use_emmalloc = true,
+            .use_filesystem = true,
+            .release_use_closure = false,
+            .shell_file_path = b.path("web/shell.html"),
+            .js_libraries = &.{b.path("web/storage.js")},
+            .extra_args = &.{ "-sSTACK_SIZE=8MB", "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=256MB" },
+        });
+        link.step.dependOn(emsdk_setup);
+        b.getInstallStep().dependOn(&link.step);
+        const run_web = sokol.emRunStep(b, .{ .name = "zigrant", .emsdk = emsdk });
+        run_web.step.dependOn(&link.step);
+        b.step("run", "Open the web build in a browser").dependOn(&run_web.step);
+        return;
+    }
+
+    const client_exe = b.addExecutable(.{ .name = "zigrant", .root_module = mod_client });
     b.installArtifact(client_exe);
 
     const run_client = b.addRunArtifact(client_exe);

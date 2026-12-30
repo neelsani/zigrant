@@ -3,6 +3,7 @@
 <p align="center">
   A 5v5 tactical shooter written from scratch in Zig.
   <br>
+  <a href="https://zigrant.neels.dev">Play in your browser</a> ·
   <a href="#playing">Playing</a> ·
   <a href="#building">Building</a> ·
   <a href="https://git.neels.dev/neelsani/zigrant/releases/tag/latest">Download</a> ·
@@ -31,7 +32,12 @@ character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
 
 ## Playing
 
-Grab the binary for your system from the
+The quickest way to try it is in the browser: **<https://zigrant.neels.dev>**.
+That's practice against bots, with the server running inside the page, so
+it doesn't need an account or a connection to anything. It wants a desktop
+browser with WebGL2, a mouse and a keyboard; Esc releases the mouse.
+
+For the full game, grab the binary for your system from the
 [latest release](https://git.neels.dev/neelsani/zigrant/releases/tag/latest):
 Windows, Linux (x86_64) or macOS (Apple silicon). It's a single file with
 everything inside. On macOS and Linux, `chmod +x` it first; macOS will also
@@ -123,11 +129,27 @@ nix build .#windows     # zigrant.exe and zigrant-server.exe, cross-compiled
 nix build .#portable    # Linux binaries that run outside Nix (glibc 2.36+)
 ```
 
-Graphics go through Metal on macOS, Direct3D 11 on Windows and OpenGL 4.1 on
-Linux. One set of GLSL shaders is compiled for all three at build time.
+For the browser:
 
-CI runs on every push (`.forgejo/workflows/ci.yaml`) and replaces the `latest`
-release whenever `main` changes. The macOS binary is built on GitHub's macOS
+```sh
+zig build -Dtarget=wasm32-emscripten -Doptimize=ReleaseFast   # zig-out/web/
+nix build .#web                                                # same, with nixpkgs' emscripten
+```
+
+The first plain `zig build` for the web downloads the Emscripten SDK into
+`zig-pkg/`. Open `zigrant.html` through a local web server (browsers won't
+load the `.wasm` from `file://`); `?practice&autopilot` on the URL passes
+those flags.
+
+Graphics go through Metal on macOS, Direct3D 11 on Windows, OpenGL 4.1 on
+Linux and WebGL2 in the browser. One set of GLSL shaders is compiled for all
+of them at build time. In the browser there are no UDP sockets or threads, so
+the client and the practice server run in the same page and pass packets
+through in-memory queues (`src/shared/net/udp.zig`); the game code is the same.
+
+CI runs on every push (`.forgejo/workflows/ci.yaml`). When `main` changes it
+replaces the `latest` release and deploys the browser build to
+zigrant.neels.dev (a Cloudflare Worker serving static files, `wrangler.jsonc`). The macOS binary is built on GitHub's macOS
 runners by the mirror (`.github/workflows/release.yml`).
 
 The canonical repository is <https://git.neels.dev/neelsani/zigrant>.
@@ -182,7 +204,9 @@ yet:
 - There's one map, and one ability kit everyone shares.
 - The server sends every player's position to every client (no fog of war),
   and snapshots aren't delta-compressed.
-- There's no lobby or server browser; you connect by address.
+- There's no lobby or server browser; you connect by address. The browser
+  version is practice only, since online play there needs a WebSocket or
+  WebTransport server.
 - The Windows build cross-compiles in CI but hasn't had much play time on real
   Windows machines.
 - Some movement and recoil numbers are fitted by hand rather than measured.
