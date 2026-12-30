@@ -176,6 +176,17 @@ pub fn build(map: *const mapmod.Map) Level {
                         lamps_buf[nlamps] = .{ .pos = p.add(.{ .y = 1.0 }).add(n.scale(0.5)), .color = accent };
                         nlamps += 1;
                     }
+                } else if (hsel < 0.27 and nch != 'A' and nch != 'B') {
+                    // a downpipe: graphite, bracketed to the wall
+                    const pipe: Surface = .{ .color = hex(0x2B2E33), .material = .painted, .roughness = 0.4, .metal = 0.8 };
+                    const p = face.add(n.scale(0.09)).add(tangent.scale(0.7));
+                    b.cylinder(p, 0.055, mapmod.WALL_H - 0.16, pipe, 10);
+                    b.xf = m.Mat4.basis(tangent, .up, n, face.add(tangent.scale(0.7)));
+                    var y: f32 = 0.6;
+                    while (y < mapmod.WALL_H - 0.4) : (y += 1.4) {
+                        b.box(V(-0.075, y, 0), V(0.075, y + 0.05, 0.13), pipe, null, 0, .{ .bottom = false });
+                    }
+                    b.xf = m.Mat4.identity;
                 } else if (hsel < 0.22) {
                     // a recessed dark panel (reads as a service door / glass)
                     const glass: Surface = .{ .color = hex(0x15181C), .material = .painted, .roughness = 0.12, .metal = 0.6 };
@@ -188,6 +199,9 @@ pub fn build(map: *const mapmod.Map) Level {
             }
         }
     }
+
+    buildFacades(&b);
+    buildGates(&b);
 
     // ---- distant skyline: concrete towers and slabs, lit window slits
     {
@@ -221,6 +235,160 @@ pub fn build(map: *const mapmod.Map) Level {
 
     bakeAo(&b, map);
     return .{ .mesh = b.upload("level"), .lamps = lamps_buf[0..nlamps] };
+}
+
+// ---------------------------------------------------------------------------
+// architecture above the play space
+//
+// Smokes and flashes arc over the 5 m interior walls, so anything built
+// above them would hide utility that the simulation lets through. Only the
+// walls on the map's edge, beyond which nothing is ever thrown, rise
+// higher: they become the faces of the buildings that enclose the map.
+
+/// A wall cell on the edge: walls all the way to the border in some
+/// direction, so the open side faces the map and the other faces nothing.
+fn isOuter(col: i32, row: i32) bool {
+    if (!isWall(col, row)) return false;
+    const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (dirs) |d| {
+        var c = col;
+        var r = row;
+        while (c >= 0 and r >= 0 and c < mapmod.W and r < mapmod.H) : ({
+            c += d[0];
+            r += d[1];
+        }) {
+            if (!isWall(c, r)) break;
+        } else return true;
+    }
+    return false;
+}
+
+/// Facade height of an edge cell (0 for any other): stepped in blocks of
+/// 4 cells so the roofline reads as separate buildings.
+fn facadeHeight(col: i32, row: i32) f32 {
+    if (!isOuter(col, row)) return 0;
+    const t = hash(@divFloor(col, 4) + 101, @divFloor(row, 4) + 57);
+    return 9.0 + @floor(t * 4) * 2.8;
+}
+
+fn buildFacades(b: *Builder) void {
+    const conc: Surface = .{ .color = hex(0x8A8883), .material = .cast, .roughness = 0.8 };
+    const roof: Surface = .{ .color = hex(0x3A3C40), .material = .painted, .roughness = 0.7, .metal = 0.2 };
+    const glass: Surface = .{ .color = hex(0x1A2129), .material = .painted, .roughness = 0.08, .metal = 0.75 };
+    const mullion: Surface = .{ .color = hex(0x26282C), .material = .painted, .roughness = 0.35, .metal = 0.8 };
+    const ledge: Surface = .{ .color = hex(0x2A2C30), .material = .painted, .roughness = 0.35, .metal = 0.75 };
+    const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+        const col: i32 = @intCast(cu);
+        const row: i32 = @intCast(ru);
+        const h = facadeHeight(col, row);
+        if (h == 0) continue;
+        const lo = mapmod.cellMin(col, row);
+        const hi = lo.add(.{ .x = mapmod.CELL, .z = mapmod.CELL });
+        b.quad(.{ V(lo.x, h, hi.z), V(hi.x, h, hi.z), V(hi.x, h, lo.z), V(lo.x, h, lo.z) }, .up, roof, 0);
+        const center = lo.add(.{ .x = mapmod.CELL * 0.5, .z = mapmod.CELL * 0.5 });
+        for (dirs) |d| {
+            const nc = col + d[0];
+            const nr = row + d[1];
+            if (nc < 0 or nr < 0 or nc >= mapmod.W or nr >= mapmod.H) continue;
+            const y0 = @max(mapmod.WALL_H, facadeHeight(nc, nr));
+            if (y0 >= h) continue;
+            const n = V(@floatFromInt(d[0]), 0, @floatFromInt(d[1]));
+            const tangent = V(-n.z, 0, n.x);
+            b.xf = m.Mat4.basis(tangent, .up, n, center.add(n.scale(mapmod.CELL * 0.5)));
+            b.quad(.{ V(1, y0, 0), V(-1, y0, 0), V(-1, h, 0), V(1, h, 0) }, V(0, 0, 1), conc, 2);
+            // ribbon windows, one per storey, with a mullion per cell
+            const lit_row = hash(col * 5 + d[0], row * 3 + d[1]);
+            var fl: f32 = 6.0;
+            var k: i32 = 0;
+            while (fl + 1.5 < h - 0.5) : ({
+                fl += 2.8;
+                k += 1;
+            }) {
+                if (fl < y0 + 0.2) continue;
+                const lit = hash(col + k * 17, row - k * 11) < 0.04 + lit_row * 0.06;
+                const pane: Surface = if (lit) .{ .color = .{ 0.13, 0.115, 0.09 }, .material = .emissive } else glass;
+                b.quad(.{ V(1, fl, 0.012), V(-1, fl, 0.012), V(-1, fl + 1.35, 0.012), V(1, fl + 1.35, 0.012) }, V(0, 0, 1), pane, 0);
+                // sill and head: thin dark lines framing the ribbon
+                b.box(V(-1, fl - 0.06, 0), V(1, fl, 0.05), mullion, null, 0, .{ .bottom = false });
+                b.box(V(0.94, fl - 0.04, 0), V(1.0, fl + 1.39, 0.06), mullion, null, 0, .{ .bottom = false });
+            }
+            // a thin overhanging roof edge
+            b.box(V(-1, h - 0.22, 0), V(1, h + 0.06, 0.16), ledge, null, 0, .{});
+            b.xf = m.Mat4.identity;
+        }
+    };
+}
+
+/// Site entrances: a concrete beam across each narrow opening onto a site,
+/// flush with the wall tops, with the site's light along its underside.
+fn buildGates(b: *Builder) void {
+    const beam: Surface = .{ .color = hex(0x8F8D88), .material = .cast, .roughness = 0.78 };
+    const dark: Surface = .{ .color = hex(0x1E2023), .material = .painted, .roughness = 0.4, .metal = 0.6 };
+    const H = mapmod.H;
+    const W = mapmod.W;
+    // runs along a row (beam spans x) and along a column (beam spans z)
+    for (0..2) |axis| {
+        const outer_n: usize = if (axis == 0) H else W;
+        const inner_n: usize = if (axis == 0) W else H;
+        for (0..outer_n) |oi| {
+            var i: usize = 0;
+            while (i < inner_n) {
+                const at = struct {
+                    fn f(ax: usize, o: i32, in_: i32) u8 {
+                        return if (ax == 0) charAt(in_, o) else charAt(o, in_);
+                    }
+                }.f;
+                const o: i32 = @intCast(oi);
+                if (at(axis, o, @intCast(i)) == '#') {
+                    i += 1;
+                    continue;
+                }
+                const start = i;
+                while (i < inner_n and at(axis, o, @intCast(i)) != '#') i += 1;
+                const len = i - start;
+                // bounded by walls at both ends, narrow, and a site on
+                // exactly one side
+                if (start == 0 or i >= inner_n or len > 6) continue;
+                var site_a: u8 = 0;
+                var site_b: u8 = 0;
+                var here_site = false;
+                for (start..i) |k| {
+                    const kk: i32 = @intCast(k);
+                    const c0 = at(axis, o, kk);
+                    if (c0 == 'A' or c0 == 'B') here_site = true;
+                    const cm = at(axis, o - 1, kk);
+                    const cp = at(axis, o + 1, kk);
+                    if (cm == 'A' or cm == 'B') site_a = cm;
+                    if (cp == 'A' or cp == 'B') site_b = cp;
+                }
+                if (here_site or (site_a == 0) == (site_b == 0)) continue;
+                const site = if (site_a != 0) site_a else site_b;
+                const accent = if (site == 'A') ACCENT_A else ACCENT_B;
+                // world extent of the beam
+                const s0: f32 = @floatFromInt(start);
+                const s1: f32 = @floatFromInt(i);
+                const ofs: f32 = @floatFromInt(oi);
+                const lo_in = s0 * mapmod.CELL - @as(f32, @floatFromInt(inner_n)) * mapmod.CELL * 0.5;
+                const hi_in = s1 * mapmod.CELL - @as(f32, @floatFromInt(inner_n)) * mapmod.CELL * 0.5;
+                // beam on the site side of the cell row
+                const side: f32 = if (site_a != 0) 0 else 1;
+                const mid_o = (ofs + side) * mapmod.CELL - @as(f32, @floatFromInt(outer_n)) * mapmod.CELL * 0.5;
+                const y0: f32 = 4.35;
+                const y1: f32 = mapmod.WALL_H;
+                const d0: f32 = 0.3;
+                if (axis == 0) {
+                    b.box(V(lo_in, y0, mid_o - d0), V(hi_in, y1, mid_o + d0), beam, null, 0.5, .{});
+                    b.box(V(lo_in, y0 - 0.03, mid_o - 0.05), V(hi_in, y0, mid_o + 0.05), .{ .color = accent, .material = .emissive }, null, 0, .{ .top = false });
+                    b.box(V(lo_in, y1 - 0.08, mid_o - d0 - 0.04), V(hi_in, y1 + 0.02, mid_o + d0 + 0.04), dark, null, 0, .{});
+                } else {
+                    b.box(V(mid_o - d0, y0, lo_in), V(mid_o + d0, y1, hi_in), beam, null, 0.5, .{});
+                    b.box(V(mid_o - 0.05, y0 - 0.03, lo_in), V(mid_o + 0.05, y0, hi_in), .{ .color = accent, .material = .emissive }, null, 0, .{ .top = false });
+                    b.box(V(mid_o - d0 - 0.04, y1 - 0.08, lo_in), V(mid_o + d0 + 0.04, y1 + 0.02, hi_in), dark, null, 0, .{});
+                }
+            }
+        }
+    }
 }
 
 /// Low cover: a precast concrete block, chamfered, on a dark plinth.
