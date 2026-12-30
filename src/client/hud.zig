@@ -445,7 +445,8 @@ fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
 fn drawTitle(ui: *UiState, status: []const u8) void {
     // the menu sits to the right of the controls list, past its widest line
     // (text scales with TS, the layout with S: measure, don't assume)
-    const list_w = tw("LMB/RMB  fire / aim  (or J/K)".len);
+    // (the difficulty line is the widest)
+    const list_w = tw("Difficulty: < normal >  (left/right)".len);
     const mx = @max(W * 0.34 - 330 * S, 56 * S + list_w + 48 * S);
     // translucent side panel over the live 3D backdrop, wide enough for both
     // menu boxes fit their longest hint

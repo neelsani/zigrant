@@ -45,9 +45,10 @@ vec3 skyColor(vec3 dir, vec3 sun, vec3 sun_col, vec3 top, vec3 horizon, float ti
         if (h > 0.01) {
             vec2 cp = dir.xz / (h + 0.1) * 1.4 + vec2(time * 0.004, time * 0.0015);
             float c = fbm(cp * 1.2);
-            c = smoothstep(0.5, 0.82, c) * smoothstep(0.01, 0.2, h);
-            vec3 cloud = mix(horizon * 1.1, vec3(1.0, 0.97, 0.93) * 1.35, 0.55 + 0.45 * sd);
-            col = mix(col, cloud, c * 0.8);
+            c = smoothstep(0.36, 0.78, c) * smoothstep(0.0, 0.25, h);
+            // layered, high-altitude overcast: grey bellies, lit edges
+            vec3 cloud = mix(horizon * vec3(0.86, 0.88, 0.92), vec3(0.98, 0.98, 1.0) * 1.2, 0.35 + 0.65 * pow(sd, 3.0));
+            col = mix(col, cloud, c * 0.85);
         }
     }
     return col;
@@ -225,6 +226,44 @@ void main() {
         emissive = base * misc.y;
     } else if (id == 5) { // cloth
         base *= 0.94 + 0.08 * vnoise(uv * 60.0);
+    } else if (id == 12) {
+        // cast concrete: smooth form panels (1.8 x 0.9 m) with hairline
+        // seams and tie holes, faint tonal drift, rain streaks and a damp
+        // base on walls
+        vec2 ps = vec2(1.8, 0.9);
+        vec2 cell = floor(uv / ps);
+        vec2 f = uv - cell * ps;
+        base *= 0.93 + 0.1 * hash12(cell + 17.0);
+        base *= 0.9 + 0.16 * fbm(uv * 0.6);
+        base *= 0.97 + 0.05 * vnoise(uv * 9.0);
+        float e = min(min(f.x, ps.x - f.x), min(f.y, ps.y - f.y));
+        float seam = 1.0 - smoothstep(0.0, 0.008, e);
+        vec2 hp = vec2(mod(f.x, 0.6) - 0.3, mod(f.y, 0.45) - 0.225);
+        float hole = 1.0 - smoothstep(0.011, 0.019, length(hp));
+        base = mix(base, base * 0.5, max(seam * 0.8, hole));
+        if (abs(gn.y) < 0.5) {
+            float streak = vnoise(vec2(uv.x * 5.0, uv.y * 0.35)) * smoothstep(1.2, 4.8, p.y);
+            base *= 1.0 - 0.14 * streak;
+            base *= mix(0.82, 1.0, smoothstep(0.0, 0.7, p.y));
+        }
+        rough = clamp(rough + 0.1 * (vnoise(uv * 4.0) - 0.5) + hole * 0.2, 0.3, 1.0);
+    } else if (id == 13) {
+        // floor slabs, 2 m: polished stone with soft veins when glossy,
+        // otherwise troweled concrete
+        vec2 cell = floor(uv / 2.0);
+        base *= 0.9 + 0.16 * hash12(cell + 3.0);
+        if (rough < 0.5) {
+            vec2 w = uv * 0.6 + vec2(fbm(uv * 0.45 + cell * 1.7), fbm(uv * 0.45 - cell * 2.3)) * 1.6;
+            float vein = 1.0 - smoothstep(0.0, 0.05, abs(fbm(w) - 0.5));
+            base = mix(base, base * 1.7 + 0.015, vein * 0.4);
+            base *= 0.95 + 0.08 * fbm(uv * 1.3);
+        } else {
+            base *= 0.9 + 0.18 * fbm(uv * 0.8);
+            base *= 0.96 + 0.06 * vnoise(uv * 12.0);
+        }
+        float seam = 1.0 - smoothstep(0.0, 0.012, tileEdge(uv, 2.0));
+        base = mix(base, base * 0.45, seam);
+        rough = mix(clamp(rough + 0.06 * (vnoise(uv * 3.0) - 0.5), 0.12, 1.0), 0.9, seam);
     }
 
     // --- legacy procedural detail (kept for untextured fallbacks)

@@ -21,6 +21,11 @@ pub const Material = enum(u8) {
     rubber = 9,
     glass = 10,
     smoke = 11,
+    /// cast-in-place concrete: form panels, seams, tie holes, weathering
+    /// (procedural, in the shader)
+    cast = 12,
+    /// large floor slabs: polished stone (low roughness) or concrete
+    slab = 13,
 };
 
 pub const Vertex = extern struct {

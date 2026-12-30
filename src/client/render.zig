@@ -40,11 +40,13 @@ const FAR: f32 = 450;
 const VIEWMODEL_FOV: f32 = 52;
 
 // art direction: warm late-afternoon sun, clear sky, light haze
-const SUN_DIR = V(-0.48, 0.6, 0.64);
-const SUN_COL = [3]f32{ 3.3, 2.95, 2.45 };
-const SKY_TOP = [3]f32{ 0.2, 0.4, 0.78 };
-const SKY_HORIZON = [3]f32{ 0.86, 0.84, 0.8 };
-const GROUND = [3]f32{ 0.34, 0.28, 0.22 };
+// Monolith: a low sun through high overcast, neutral and a little cool;
+// long, sharp shadows; grey ground bounce
+const SUN_DIR = V(-0.52, 0.46, 0.7);
+const SUN_COL = [3]f32{ 2.75, 2.68, 2.58 };
+const SKY_TOP = [3]f32{ 0.36, 0.45, 0.58 };
+const SKY_HORIZON = [3]f32{ 0.76, 0.79, 0.83 };
+const GROUND = [3]f32{ 0.33, 0.33, 0.34 };
 
 fn v4(c: [3]f32, w: f32) Vec4 {
     return .{ .x = c[0], .y = c[1], .z = c[2], .w = w };
@@ -614,7 +616,7 @@ pub const Renderer = struct {
         r.fs.sky_top = v4(SKY_TOP, 0);
         r.fs.sky_horizon = v4(SKY_HORIZON, 0);
         r.fs.ground_col = v4(GROUND, 0);
-        r.fs.fog = .{ .x = 0.0032, .y = 0.62, .z = 0.35 };
+        r.fs.fog = .{ .x = 0.0042, .y = 1.0, .z = 0.5 };
         r.fs.shadow_cfg = .{
             .x = if (r.zero_one) 0 else 1,
             .y = if (r.origin_tl) 1 else 0,
@@ -806,8 +808,8 @@ pub const Renderer = struct {
             const fv: post.FsVsParams = .{ .flip = .{ .x = if (r.origin_tl) 1 else 0 } };
             sg.applyUniforms(post.UB_fs_vs_params, sg.asRange(&fv));
             const cp: post.CompositeParams = .{
-                .cfg = .{ .x = 0.78, .y = 0.14, .z = 0.6, .w = 1.12 },
-                .grade = .{ .x = 0.92, .y = 0.98, .z = 1.08, .w = 1.05 },
+                .cfg = .{ .x = 0.74, .y = 0.18, .z = 0.55, .w = 0.96 },
+                .grade = .{ .x = 0.88, .y = 0.95, .z = 1.08, .w = 1.08 },
             };
             sg.applyUniforms(post.UB_composite_params, sg.asRange(&cp));
             sg.draw(0, 3, 1);
