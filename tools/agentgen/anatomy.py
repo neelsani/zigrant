@@ -154,7 +154,7 @@ class Head:
             Capsule(v(0, 1.728, 0.093), v(0, 1.705, 0.097), 0.0072),  # nose bridge
             Ellipsoid(v(0, 1.75, 0.07), (0.07, 0.035, 0.035)),  # forehead
             *(Ellipsoid(v(s * 0.035, 1.668, 0.058), (0.021, 0.023, 0.028)) for s in (-1, 1)),  # cheeks (soft, young)
-            *(Ellipsoid(v(s * 0.027, 1.648, 0.081), (0.012, 0.013, 0.013)) for s in (-1, 1)),  # mouth corners
+            *(Ellipsoid(v(s * 0.03, 1.652, 0.078), (0.012, 0.014, 0.013)) for s in (-1, 1)),  # muzzle beside the mouth
         ], 0.02)
         head = Union([skull, face], 0.03)
         # eye sockets
@@ -170,15 +170,19 @@ class Head:
         nose = Sub(nose, Union([Sphere(v(s * 0.0068, 1.6705, 0.104 + 0.009 * nl), 0.0032) for s in (-1, 1)]), 0.002)
         head = Union([head, nose], 0.006)
         # lips
-        lw = 0.0195 * f["lips"]
+        # wide and shallow: they follow the curve of the teeth instead of
+        # pushing forward
+        lw = 0.0235 * f["lips"]
         lips = Union([
-            Ellipsoid(v(0, 1.6495, 0.097), (lw, 0.0066 if not female else 0.0076, 0.011)),
-            *(Ellipsoid(v(s * lw * 0.38, 1.6505, 0.0985), (lw * 0.5, 0.006, 0.0105)) for s in (-1, 1)),  # cupid's bow
-            Ellipsoid(v(0, 1.639, 0.095), (lw * 0.85, 0.008 if not female else 0.0092, 0.0115)),
+            Ellipsoid(v(0, 1.6495, 0.0935), (lw, 0.0064 if not female else 0.0074, 0.0088)),
+            *(Ellipsoid(v(s * lw * 0.4, 1.6505, 0.0935), (lw * 0.5, 0.0058, 0.0085)) for s in (-1, 1)),  # cupid's bow
+            Ellipsoid(v(0, 1.639, 0.0915), (lw * 0.8, 0.0078 if not female else 0.009, 0.0092)),
             Cone(v(0, 1.665, 0.102), v(0, 1.655, 0.104), 0.004, 0.005),  # philtrum
         ], 0.006)
         head = Union([head, lips], 0.006)
-        head = Sub(head, Capsule(v(-lw * 1.05, 1.645, 0.106), v(lw * 1.05, 1.645, 0.106), 0.0016), 0.0012)  # mouth line
+        head = Sub(head, Capsule(v(-lw * 1.02, 1.645, 0.1015), v(lw * 1.02, 1.645, 0.1015), 0.0015), 0.0012)  # mouth line
+        for s in (-1, 1):  # corner dimples
+            head = Sub(head, Sphere(v(s * lw * 1.04, 1.6455, 0.091), 0.0024), 0.002)
         # ears
         for s in (-1, 1):
             ear = Ellipsoid(v(s * 0.08, 1.706, -0.008), (0.009, 0.026, 0.016), rot_xyz(0, s * 0.3, 0))

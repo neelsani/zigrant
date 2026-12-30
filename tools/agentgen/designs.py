@@ -89,7 +89,7 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
         cr = smoothstep(0.05, 0.7, CAV)
         c = c * (1 - 0.3 * cr[:, None]) + c * np.array([0.9, 0.55, 0.5], F) * 0.3 * cr[:, None]
         # lips
-        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6495, 0.098], F)) / np.array([0.023, 0.0089, 0.02], F), axis=1),
+        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6495, 0.094], F)) / np.array([0.0265, 0.0087, 0.02], F), axis=1),
                         np.linalg.norm((P - np.array([0, 1.639, 0.096], F)) / np.array([0.02, 0.011, 0.02], F), axis=1))
         lw = 1 - smoothstep(0.85, 1.15, dl)
         c = c * (1 - lw[:, None]) + lip * (0.9 + 0.1 * AO)[:, None] * lw[:, None]
@@ -139,7 +139,7 @@ def eye_paint(head, iris, glow=False):
             cc *= (1 - ring * 0.6)[:, None]
             cc = cc * (1 - pupil[:, None]) + np.array([0.02, 0.02, 0.025], F) * pupil[:, None]
             c = np.where(sel[:, None], cc, c)
-        c *= (0.45 + 0.55 * AO)[:, None]
+        c *= (0.7 + 0.3 * AO)[:, None]
         return np.clip(c, 0, 1), np.full(len(P), 0.08, F)
     return paint
 
@@ -272,7 +272,10 @@ def pad(c, h, r=0.012, rot=None):
 
 def hair_cap(head, front=1.77, back=1.62, t=0.005, side=1.69):
     """Hair close to the scalp, bounded by a hairline."""
-    skull = Ellipsoid(v(0, 1.735, -0.01), (0.084 + t, 0.092 + t, 0.1 + t))
+    # the scalp includes the brow of the forehead, which stands proud of
+    # the skull ellipsoid
+    skull = Union([Ellipsoid(v(0, 1.735, -0.01), (0.084 + t, 0.092 + t, 0.1 + t)),
+                   Ellipsoid(v(0, 1.75, 0.07), (0.07 + t, 0.035 + t, 0.035 + t))], 0.02)
 
     def line(p):
         # hairline height as a function of the angle around the head
@@ -371,7 +374,8 @@ def locks(roots, flow, length, w0=0.017, lift=0.2, sink=0.006, jitter=0.2, seed=
 
 def hair_mass(front=1.775, back=1.63, t=0.012, side=1.69, top=0.0):
     """The solid volume of a haircut (locks are sculpted into its surface)."""
-    skull = Ellipsoid(SKULL_C + v(0, top * 0.5, 0), SKULL_R + np.array([t, t + top, t], F))
+    skull = Union([Ellipsoid(SKULL_C + v(0, top * 0.5, 0), SKULL_R + np.array([t, t + top, t], F)),
+                   Ellipsoid(v(0, 1.75, 0.07), (0.07 + t, 0.035 + t + top * 0.5, 0.035 + t))], 0.02)
 
     def line(p):
         z = p[:, 2]
@@ -750,9 +754,14 @@ def hair_style(head, style, seed=0):
         return Union([hair_cap(head, 1.78, 1.64, 0.004),
                       swept(roots, lambda p: (p[0] * 0.25, -0.15, -1.0), 0.075, 0.018, 0.007, 0.08, seed=seed, k=0.012)], 0.012)
     if style == "undercut":
-        roots = scalp_points(56, 1.79, -0.07, 0.1, seed=seed)
-        return Union([hair_cap(head, 1.785, 1.65, 0.0015),
-                      swept(roots, lambda p: (1.0, 0.25, -0.2), 0.085, 0.02, 0.006, 0.25, seed=seed, k=0.012)], 0.008)
+        # shaved sides and back (thick enough to cover the scalp mesh), a
+        # solid top mass, and long locks swept over to one side
+        shaved = hair_cap(head, 1.742, 1.6, 0.0035, side=1.68)
+        top = Inter([hair_mass(1.76, 1.72, 0.009, 1.76, top=0.006), Plane(v(0, 1, 0), 1.765)], 0.01)
+        roots = scalp_points(44, 1.77, -0.06, 0.1, seed=seed)
+        sweep = locks(roots, lambda p: (1.0, 0.45, -0.25), 0.095, 0.021, 0.32, seed=seed, k=0.007, curl=0.2)
+        fringe = locks(scalp_points(10, 1.8, 0.04, 0.1, seed=seed + 1), lambda p: (0.9, 0.2, 0.5), 0.07, 0.019, 0.25, seed=seed + 1, k=0.007, curl=0.3)
+        return Union([shaved, top, sweep, fringe], 0.008)
     if style == "mohawk":
         roots = [r for r in scalp_points(200, 1.74, -0.12, 0.1, seed=seed) if abs(r[0]) < 0.022][:36]
         return Union([hair_cap(head, 1.785, 1.64, 0.0012),

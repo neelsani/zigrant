@@ -3,6 +3,10 @@ pub const mannequin_glb = @embedFile("characters/mannequin.glb");
 
 /// Sculpted first-person props (tools/agentgen/props.py): gun and hands in gun space.
 pub const prop_sting = @embedFile("props/sting.glb");
+pub const prop_halberd = @embedFile("props/halberd.glb");
+pub const prop_vesper = @embedFile("props/vesper.glb");
+pub const prop_breaker = @embedFile("props/breaker.glb");
+pub const prop_longshot = @embedFile("props/longshot.glb");
 
 /// Sculpted agents (tools/agentgen), in roster order; null where an agent
 /// has not been generated yet (it falls back to the mannequin and gear).

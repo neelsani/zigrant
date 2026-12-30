@@ -1436,6 +1436,7 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
     // screenshots of the pause menu
     if (getenv("ZIGRANT_DEBUG_PAUSE") != null) state.ui.paused = true;
+    if (getenv("ZIGRANT_DEBUG_WEAPON")) |v| render.Renderer.debug_vm_weapon = std.meta.stringToEnum(wpn.WeaponId, std.mem.span(v));
     // screenshots of the agents: no menu, camera close to the lineup
     if (getenv("ZIGRANT_DEBUG_LINEUP")) |v| {
         state.debug_lineup = true;

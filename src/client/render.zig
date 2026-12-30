@@ -204,7 +204,7 @@ pub const Renderer = struct {
     agent_gpu: [agents.roster.len]?mesh.GpuMesh = @splat(null),
     pip_skinned: sg.Pipeline = .{},
     /// sculpted first-person props, drawn with the viewmodel frame
-    vm_sting: ?mesh.GpuMesh = null,
+    vm_props: [wpn.COUNT]?mesh.GpuMesh = @splat(null),
     vm_prop: ?mesh.GpuMesh = null,
     vm_frame: Mat4 = Mat4.identity,
     pip_shadow_skinned: sg.Pipeline = .{},
@@ -501,13 +501,22 @@ pub const Renderer = struct {
         r.skin_vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = rig.nverts * game.MAX_AGENTS * @sizeOf(mesh.Vertex), .label = "skin-verts" });
         std.log.info("character rig: {d} verts, {d} bones, {d} animations", .{ rig.nverts, rig.model.joints.len, rig.model.animations.len });
         r.rig = rig;
-        if (gltf.loadPropMesh(rig_arena.allocator(), assets.prop_sting)) |pm| {
-            r.vm_sting = .{
-                .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(pm.verts), .label = "prop-sting" }),
-                .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-sting-idx" }),
-                .count = @intCast(pm.indices.len),
-            };
-        } else |e| std.log.err("sting prop failed to load ({s})", .{@errorName(e)});
+        const sculpted = [_]struct { wpn.WeaponId, []const u8 }{
+            .{ .sting, assets.prop_sting },
+            .{ .halberd, assets.prop_halberd },
+            .{ .vesper, assets.prop_vesper },
+            .{ .breaker, assets.prop_breaker },
+            .{ .longshot, assets.prop_longshot },
+        };
+        for (sculpted) |sp| {
+            if (gltf.loadPropMesh(rig_arena.allocator(), sp[1])) |pm| {
+                r.vm_props[@intFromEnum(sp[0])] = .{
+                    .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(pm.verts), .label = "prop" }),
+                    .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-idx" }),
+                    .count = @intCast(pm.indices.len),
+                };
+            } else |e| std.log.err("{s} prop failed to load ({s})", .{ @tagName(sp[0]), @errorName(e) });
+        }
         if (rig.model.joints.len > character.MAX_BONES) return;
         for (assets.agent_glbs, 0..) |maybe, ai| {
             const bytes = maybe orelse continue;
@@ -1103,13 +1112,17 @@ pub const Renderer = struct {
         r.dyn_agents.upload(&b);
     }
 
+    /// ZIGRANT_DEBUG_WEAPON: show this weapon's first-person model (visual only)
+    pub var debug_vm_weapon: ?wpn.WeaponId = null;
+
     fn buildViewmodel(r: *Renderer, g: *const game.Game, view: View) void {
         var b: mesh.Builder = .{ .verts = dyn_verts[110_000..], .idx = dyn_idx[220_000..] };
         defer r.dyn_view.upload(&b);
         if (!view.show_viewmodel or view.viewer == null) return;
         const a = &g.agents[view.viewer.?];
         if (!a.alive) return;
-        const w = wpn.get(a.weapon());
+        const wid = debug_vm_weapon orelse a.weapon();
+        const w = wpn.get(wid);
         if (a.scoped and w.scopeOverlay()) return;
 
         const fwd = r.fwd;
@@ -1136,7 +1149,7 @@ pub const Renderer = struct {
         r.ads_k = m.approach(r.ads_k, want, r.frame_dt * rate);
         const k = r.ads_k * r.ads_k * (3 - 2 * r.ads_k); // smoothstep
         const pistol = w.slot != .primary;
-        const gi = models.gunInfo(a.weapon());
+        const gi = models.gunInfo(wid);
         // hip position
         const hip_side: f32 = if (pistol) 0.13 else 0.15;
         const hip_down: f32 = if (pistol) -0.15 else -0.165;
@@ -1173,11 +1186,11 @@ pub const Renderer = struct {
             .mul(Mat4.rotZ(tilt + ins_z + vm.roll * (1 - k * 0.7)))
             .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
-        const skin = a.skins[@intFromEnum(a.weapon())];
-        // the default-skinned Sting has a sculpted model
-        r.vm_prop = if (skin == 0 and a.weapon() == .sting) r.vm_sting else null;
+        const skin: u8 = if (debug_vm_weapon != null) 0 else a.skins[@intFromEnum(wid)];
+        // default-skinned weapons with a sculpted model
+        r.vm_prop = if (skin == 0) r.vm_props[@intFromEnum(wid)] else null;
         r.vm_frame = frame;
-        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent, skin, r.vm_prop != null);
+        const muzzle = models.buildViewmodel(&b, frame, wid, accent, skin, r.vm_prop != null);
         r.muzzles[view.viewer.?] = muzzle;
         if (new_shot) {
             // the case leaves the port to the right, up and a little back
