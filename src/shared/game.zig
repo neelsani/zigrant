@@ -646,6 +646,8 @@ pub const Game = struct {
     attack_site: mapmod.Site = .a,
     rotate_to: ?mapmod.Site = null,
     rotate_t: f32 = 0,
+    /// the bots' plan for the round, per team (index by Team)
+    bot_plan: [2]bots.TeamPlan = .{ .{}, .{} },
 
     smokes: [16]Smoke = undefined,
     num_smokes: usize = 0,
@@ -676,6 +678,7 @@ pub const Game = struct {
             const a = &g.agents[i];
             a.* = .{};
             a.setName(names[i]);
+            a.bot.mmr = bots.difficultyMmr(difficulty);
             a.squad = if (i < TEAM_SIZE) 0 else 1;
             a.team = if (i < TEAM_SIZE) .attack else .defend;
             a.credits = 800;
@@ -1282,6 +1285,8 @@ pub const Game = struct {
     pub fn damage(g: *Game, victim: u8, attacker: u8, amount: f32, wid: WeaponId, head: bool) void {
         const v = &g.agents[victim];
         if (!v.alive) return;
+        // warmup (waiting for a ranked match to fill): nobody gets hurt
+        if (g.phase == .warmup) return;
         const absorbed = @min(v.armor, amount * wpn.ARMOR_ABSORB);
         const before = v.hp + v.armor;
         v.armor -= absorbed;
@@ -1315,6 +1320,7 @@ pub const Game = struct {
         }
         if (killer) |k| {
             const ka = &g.agents[k];
+            bots.onKill(g, victim, k);
             if (ka.team != v.team) {
                 ka.kills += 1;
                 ka.credits = @min(MAX_CREDITS, ka.credits + 200);

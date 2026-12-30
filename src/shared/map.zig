@@ -38,13 +38,13 @@ pub const layout = [H]*const [W]u8{
     "###...############...................###",
     "###...############..C.....c..........###",
     "##......##########...................###",
-    "##....C.##########....############...###",
+    "##....C.##########CC..############...###",
     "##.c....##########....##########......##",
     "##......##########....##########....c.##",
     "##......##########c...##########.C....##",
     "###...############....##########......##",
     "###...############....############...###",
-    "###...############....############...###",
+    "###...############..CC############...###",
     "###...###########......###########...###",
     "###aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa###",
     "###aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa###",
@@ -419,4 +419,18 @@ test "paths to both sites" {
 test "map boxes build" {
     const map = Map.init();
     try std.testing.expect(map.num_boxes > 10 and map.num_boxes < MAX_BOXES);
+}
+
+test "no sightline from spawn to spawn" {
+    // otherwise whoever looks down it first gets a free kill as the round starts
+    const map = Map.init();
+    var a: [512]Cell = undefined;
+    var d: [512]Cell = undefined;
+    const na = cellsOf('a', &a);
+    const nd = cellsOf('d', &d);
+    for (d[0..nd]) |dc| for (a[0..na]) |ac| {
+        const p = cellCenter(dc).add(.{ .y = 1.5 });
+        const q = cellCenter(ac).add(.{ .y = 1.5 });
+        try std.testing.expect(map.segmentBlocked(p, q));
+    };
 }

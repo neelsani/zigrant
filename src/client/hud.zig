@@ -100,13 +100,17 @@ pub const AuthLine = struct {
 pub const MenuItem = enum(u8) {
     practice,
     quick,
+    ranked,
     create,
     join,
+
+    pub const count = std.enums.values(MenuItem).len;
 
     pub fn label(i: MenuItem) []const u8 {
         return switch (i) {
             .practice => "PRACTICE",
             .quick => "QUICK PLAY",
+            .ranked => "RANKED",
             .create => "CREATE ROOM",
             .join => "JOIN ROOM",
         };
@@ -116,6 +120,7 @@ pub const MenuItem = enum(u8) {
         return switch (i) {
             .practice => "you and bots, offline",
             .quick => "online: any open match",
+            .ranked => "online: rated, bots fill empty slots",
             .create => "online: a private room, share its code",
             .join => "online: type a friend's room code",
         };
@@ -321,6 +326,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
 
     if (view_agent.alive) drawCrosshair(view_agent, ui);
     drawTopBar(g, view);
+    if (g.phase == .warmup) drawQueue(g);
     drawMinimap(g, view);
     if (ui.room_len > 0) {
         // the room's code under the minimap, to share
@@ -448,7 +454,7 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
         text(mx + 8 * S, y + 18 * S, if (sel) .{ 255, 236, 230 } else GREY, "{s}", .{item.hint()});
     }
     if (ui.entering_code) {
-        const y = my + 4 * 58 * S + 4 * S;
+        const y = my + @as(f32, MenuItem.count) * 58 * S + 4 * S;
         rect(mx - 8 * S, y - 10 * S, bw, 40 * S, .{ 0, 0, 0, 0.55 });
         var shown: [5]u8 = @splat('_');
         @memcpy(shown[0..ui.code_len], ui.code_buf[0..ui.code_len]);
@@ -457,7 +463,7 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     }
     if (status.len > 0) text(x, play_y, GOLD, "{s}", .{status});
     keyHint(x + 90 * S, play_y + 44 * S, "V", "COLLECTION", .{});
-    drawAccount(ui, mx, my + 5 * 58 * S + 10 * S);
+    drawAccount(ui, mx, my + @as(f32, MenuItem.count + 1) * 58 * S + 10 * S);
 }
 
 /// The sign-in line under the title menu.
@@ -541,7 +547,7 @@ fn drawProfile(ui: *const UiState) void {
     }
 }
 
-var title_rects: [4][4]f32 = @splat(.{ 0, 0, 0, 0 });
+var title_rects: [MenuItem.count][4]f32 = @splat(.{ 0, 0, 0, 0 });
 
 /// The title menu item under the cursor.
 pub fn titleHit(x: f32, y: f32) ?MenuItem {
@@ -787,6 +793,23 @@ fn keyHint(cx: f32, y: f32, key: []const u8, comptime fmt: []const u8, args: any
     lbl(x + kw + 10 * S, y + (kh - size) * 0.5, size, DIM4, .left, "{s}", .{str});
 }
 
+/// Ranked, before the match: who's here, and when it starts.
+fn drawQueue(g: *const game.Game) void {
+    var humans: u32 = 0;
+    for (g.agents[0..g.num_agents]) |a| humans += @intFromBool(a.controller == .human);
+    const w = 680 * S;
+    const h = 92 * S;
+    const x = W * 0.5 - w * 0.5;
+    const y = H * 0.22;
+    chamfer(x, y, w, h, 12 * S, PANEL4);
+    rect(x, y, w, 3 * S, .{ 0.95, 0.38, 0.32, 1 });
+    const dots = "...";
+    const nd: usize = @intFromFloat(@mod(g.time * 2, 4));
+    lbl(W * 0.5, y + 12 * S, 7 * TS, WHITE4, .center, "FINDING PLAYERS{s}", .{dots[0..@min(nd, 3)]});
+    lbl(W * 0.5, y + 40 * S, 5.2 * TS, MUTED4, .center, "{d}/{d} PLAYERS  -  STARTS IN {d}s", .{ humans, g.num_agents, @as(u32, @intFromFloat(@ceil(@max(g.phase_t, 0)))) });
+    lbl(W * 0.5, y + 62 * S, 4.4 * TS, MUTED4, .center, "bots at your rank fill empty slots  -  no damage in warmup", .{});
+}
+
 fn drawTopBar(g: *const game.Game, view: *const View) void {
     const cx = W * 0.5;
     const my = g.agents[view.me].squad;
@@ -807,6 +830,7 @@ fn drawTopBar(g: *const game.Game, view: *const View) void {
         const secs: u32 = @intFromFloat(@floor(@mod(t, 60)));
         const label: []const u8 = switch (g.phase) {
             .buy => "BUY PHASE",
+            .warmup => "WARMUP",
             .round_end => "ROUND OVER",
             .match_end => "MATCH OVER",
             else => if (pt == .attack) "ATTACKING" else "DEFENDING",
@@ -1387,6 +1411,8 @@ fn drawScoreboard(g: *const game.Game, view: *const View, ui: *const UiState) vo
             } else {
                 text(x + 20 * S, ry, c, "{s:<15}  {d:>2}  {d:>2}  {d:>2}   {d:>4}  {d:>3}        -", .{ a.name(), a.kills, a.deaths, a.assists, adr, hs });
             }
+            // online, say which players are bots
+            if (ui.room_len > 0 and a.controller == .bot) text(x + 20 * S + tw(a.name().len) + 8 * S, ry, GREY, "BOT", .{});
             const wn: []const u8 = if (a.primary) |pw2| wpn.get(pw2).name else wpn.get(a.secondary).name;
             text(x + pw - 20 * S - tw(wn.len), ry, GREY, "{s}", .{wn});
             row += 1;

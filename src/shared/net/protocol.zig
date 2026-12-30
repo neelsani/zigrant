@@ -16,7 +16,7 @@ const Cmd = game.Cmd;
 const Vec3 = m.Vec3;
 
 pub const MAGIC: u32 = 0x5A47_5254; // "ZGRT"
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const DEFAULT_PORT: u16 = 27015;
 pub const MAX_PACKET = 1400;
 /// Snapshots go out every N ticks (128 / 2 = 64 Hz).
@@ -43,6 +43,8 @@ pub const RejectReason = enum(u8) {
     no_room,
     /// the server can't open another room
     busy,
+    /// ranked needs an account
+    sign_in,
 
     pub fn text(r: RejectReason) []const u8 {
         return switch (r) {
@@ -50,6 +52,7 @@ pub const RejectReason = enum(u8) {
             .version => "SERVER RUNS ANOTHER VERSION",
             .no_room => "NO ROOM WITH THAT CODE",
             .busy => "SERVER IS FULL",
+            .sign_in => "SIGN IN (N) TO PLAY RANKED",
         };
     }
 };
@@ -66,6 +69,9 @@ pub const RoomRequest = enum(u8) {
     create,
     /// the room with `Connect.room`
     join,
+    /// a rated match: waits briefly for players near your rank, then
+    /// starts with bots in the empty slots (needs an account)
+    ranked,
 };
 
 pub fn writeHeader(w: *Writer, t: MsgType) void {
@@ -116,7 +122,7 @@ pub fn readConnect(r: *Reader) ?Connect {
     const req = r.u8_();
     const rn = r.u8_();
     const room = r.bytes(@min(rn, ROOM_CODE_LEN));
-    if (r.err or req > @intFromEnum(RoomRequest.join)) return null;
+    if (r.err or req > @intFromEnum(RoomRequest.ranked)) return null;
     return .{ .nonce = nonce, .name = name, .autopilot = ap, .request = @enumFromInt(req), .room = room };
 }
 

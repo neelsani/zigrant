@@ -443,7 +443,7 @@ pub const NetClient = struct {
             .reject => {
                 if (c.state != .connecting) return;
                 const why = r.u8_();
-                c.reject_reason = if (why <= @intFromEnum(proto.RejectReason.busy)) @enumFromInt(why) else .full;
+                c.reject_reason = if (why <= @intFromEnum(proto.RejectReason.sign_in)) @enumFromInt(why) else .full;
                 c.state = .rejected;
             },
             .snapshot => {

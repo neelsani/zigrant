@@ -12,6 +12,11 @@ const Cmd = game.Cmd;
 const log = std.log.scoped(.server);
 
 pub const MAX_CLIENTS = game.MAX_AGENTS;
+
+/// A signed-in player's record (nothing in the browser build, which has no
+/// accounts).
+const PlayerRef = if (udp.is_web) void else *accounts.Player;
+const bots = shared.bots;
 const CMD_QUEUE = 64;
 const MAX_QUEUED_BEFORE_DROP = 12;
 
@@ -73,7 +78,15 @@ pub const Options = struct {
     no_udp: bool = false,
     /// sign-in and player records (lobby servers): records go here
     data_dir: ?[]const u8 = null,
+    /// ranked: a new queue waits this long for players, each arrival adds
+    /// `queue_extend_s` (up to `queue_max_s` in all), then the match starts
+    /// with bots in the empty slots
+    queue_wait_s: f32 = 20,
+    queue_extend_s: f32 = 8,
+    queue_max_s: f32 = 45,
 };
+
+pub const RoomKind = enum { quick, private, ranked };
 
 /// Who a packet came from: a UDP address or a WebSocket connection.
 pub const Peer = union(enum) {
@@ -115,6 +128,14 @@ pub const Room = struct {
     empty_since: i96 = 0,
     /// the match has ended and its results were recorded
     recorded: bool = false,
+    /// rated: waits for players near each other's rank, starts fresh, and
+    /// keeps each player's seat if they drop
+    is_ranked: bool = false,
+    /// ranked: the queue closes at this time (0: the match is on)
+    queue_until: i96 = 0,
+    queue_opened: i96 = 0,
+    /// ranked: whose seat each agent is (a bot plays it while they're away)
+    seats: [game.MAX_AGENTS]?PlayerRef = @splat(null),
 
     fn init(r: *Room, s: *Server, seed: u64) void {
         r.* = .{ .server = s, .g = game.Game.init(seed, s.opts.difficulty) };
@@ -141,6 +162,7 @@ pub const Room = struct {
     }
 
     fn tick(r: *Room, now: i96) void {
+        if (r.is_ranked) r.tickQueue(now);
         var cmds: [game.MAX_AGENTS]Cmd = @splat(.{});
         for (&r.clients) |*c| {
             if (!c.active) continue;
@@ -230,9 +252,147 @@ pub const Room = struct {
         }
     }
 
-    /// Results count towards rank: public lobby matches.
+    /// Results count towards rank: ranked lobby matches.
     pub fn ranked(r: *const Room) bool {
-        return r.server.opts.lobby and !r.private;
+        return r.server.opts.lobby and r.is_ranked;
+    }
+
+    /// Still waiting for players (ranked).
+    pub fn queueing(r: *const Room) bool {
+        return r.is_ranked and r.queue_until != 0;
+    }
+
+    fn tickQueue(r: *Room, now: i96) void {
+        if (r.queue_until != 0) {
+            const left = r.queue_until - now;
+            r.g.phase = .warmup;
+            r.g.phase_t = @max(0, @as(f32, @floatFromInt(left)) / std.time.ns_per_s);
+            if (r.humans() > 0 and (left <= 0 or r.humans() >= MAX_CLIENTS)) r.startRanked();
+        } else if (r.g.phase == .match_end and r.recorded and r.g.phase_t <= game.TICK_DT * 2) {
+            // the match is over: the players still here queue for the next
+            r.openQueue(now);
+        }
+    }
+
+    fn openQueue(r: *Room, now: i96) void {
+        const o = r.server.opts;
+        r.queue_opened = now;
+        r.queue_until = now + @as(i96, @intFromFloat(o.queue_wait_s * std.time.ns_per_s));
+        r.recorded = false;
+        // seats of players who aren't here any more are given up
+        for (&r.seats, 0..) |*seat, i| {
+            if (seat.* == null) continue;
+            if (r.clientOn(@intCast(i)) == null) {
+                r.server.releasePlayer(seat.*.?);
+                seat.* = null;
+                r.g.agents[i].name_buf = r.default_names[i];
+                r.g.agents[i].name_len = r.default_name_lens[i];
+            }
+        }
+        r.g.restartMatch();
+        r.g.phase = .warmup;
+        if (r.code_len > 0) log.info("[{s}] ranked queue open", .{r.codeSlice()});
+    }
+
+    pub fn clientOn(r: *Room, agent: u8) ?*ClientSlot {
+        for (&r.clients) |*c| {
+            if (c.active and c.agent == agent) return c;
+        }
+        return null;
+    }
+
+    fn clientMmr(r: *Room, c: *const ClientSlot) f32 {
+        if (udp.is_web) return progress.START_MMR;
+        if (r.server.playerOf(&c.addr)) |p| return @floatFromInt(p.mmr);
+        return progress.START_MMR;
+    }
+
+    /// The queue closes: players are dealt to the teams by rank (a snake
+    /// draft), the bots in the empty slots are matched to them so both
+    /// teams average the same, and the match starts.
+    fn startRanked(r: *Room) void {
+        var order: [MAX_CLIENTS]usize = undefined;
+        var mmr: [MAX_CLIENTS]f32 = undefined;
+        var n: usize = 0;
+        for (&r.clients, 0..) |*c, ci| {
+            if (!c.active) continue;
+            order[n] = ci;
+            mmr[ci] = r.clientMmr(c);
+            n += 1;
+        }
+        const Ctx = struct {
+            mmr: []const f32,
+            fn lessThan(ctx: @This(), a: usize, b: usize) bool {
+                return ctx.mmr[a] > ctx.mmr[b];
+            }
+        };
+        std.sort.insertion(usize, order[0..n], Ctx{ .mmr = &mmr }, Ctx.lessThan);
+
+        // everyone's name and seat, before agents are reassigned
+        var names: [MAX_CLIENTS][16]u8 = undefined;
+        var name_lens: [MAX_CLIENTS]u8 = undefined;
+        var seat_of: [MAX_CLIENTS]?PlayerRef = @splat(null);
+        for (order[0..n]) |ci| {
+            const c = &r.clients[ci];
+            names[ci] = r.g.agents[c.agent].name_buf;
+            name_lens[ci] = r.g.agents[c.agent].name_len;
+            seat_of[ci] = r.seats[c.agent];
+        }
+        for (r.g.agents[0..r.g.num_agents], 0..) |*a, i| {
+            a.controller = .bot;
+            a.name_buf = r.default_names[i];
+            a.name_len = r.default_name_lens[i];
+        }
+        r.seats = @splat(null);
+        const draft = [_]u1{ 0, 1, 1, 0, 0, 1, 1, 0, 0, 1 };
+        var next: [2]u8 = .{ 0, game.TEAM_SIZE };
+        var sum: [2]f32 = .{ 0, 0 };
+        var count: [2]f32 = .{ 0, 0 };
+        for (order[0..n], 0..) |ci, k| {
+            var sq = draft[k % draft.len];
+            if (next[sq] >= @as(u8, game.TEAM_SIZE) * (@as(u8, sq) + 1)) sq = ~sq;
+            const ag = next[sq];
+            next[sq] += 1;
+            const c = &r.clients[ci];
+            c.agent = ag;
+            const a = &r.g.agents[ag];
+            a.controller = if (c.autopilot) .bot else .human;
+            a.name_buf = names[ci];
+            a.name_len = name_lens[ci];
+            r.seats[ag] = seat_of[ci];
+            sum[sq] += mmr[ci];
+            count[sq] += 1;
+        }
+        // bots: each team's average comes out at the players' average
+        const avg = if (n > 0) (sum[0] + sum[1]) / @as(f32, @floatFromInt(n)) else progress.START_MMR;
+        const rng = r.g.random();
+        for (0..2) |sq| {
+            const nb = @as(f32, game.TEAM_SIZE) - count[sq];
+            if (nb <= 0) continue;
+            const each = std.math.clamp((avg * game.TEAM_SIZE - sum[sq]) / nb, 400, 2000);
+            for (r.g.agents[0..r.g.num_agents], 0..) |a, i| {
+                if (a.squad != sq or r.clientOn(@intCast(i)) != null) continue;
+                bots.setSkill(&r.g, @intCast(i), each + (rng.float(f32) - 0.5) * 120);
+            }
+        }
+        r.queue_until = 0;
+        r.g.restartMatch();
+        log.info("[{s}] ranked match starts: {d} players (avg {d:.0}), bots fill {d} slots", .{ r.codeSlice(), n, avg, game.MAX_AGENTS - n });
+    }
+
+    /// Quick play and private rooms: bots as strong as the players there.
+    fn fitBots(r: *Room) void {
+        var sum: f32 = 0;
+        var n: f32 = 0;
+        for (&r.clients) |*c| {
+            if (!c.active) continue;
+            sum += r.clientMmr(c);
+            n += 1;
+        }
+        const avg = if (n > 0) sum / n else progress.START_MMR;
+        for (r.g.agents[0..r.g.num_agents], 0..) |_, i| {
+            if (r.clientOn(@intCast(i)) == null) bots.setSkill(&r.g, @intCast(i), avg);
+        }
     }
 
     fn accept(r: *Room, c: *const ClientSlot) proto.Accept {
@@ -248,12 +408,13 @@ pub const Room = struct {
         return a;
     }
 
-    /// Seat a new client, or null if the room has no slot for one.
-    fn join(r: *Room, from: Peer, req: proto.Connect) ?*ClientSlot {
+    /// Seat a new client (on `want`, a ranked seat they're returning to),
+    /// or null if the room has no slot for one.
+    fn join(r: *Room, from: Peer, req: proto.Connect, want: ?u8) ?*ClientSlot {
         const slot = for (&r.clients) |*c| {
             if (!c.active) break c;
         } else return null;
-        const agent = r.pickAgent() orelse return null;
+        const agent = want orelse (r.pickAgent() orelse return null);
         const c = slot;
         c.* = .{
             .active = true,
@@ -279,7 +440,21 @@ pub const Room = struct {
             game.refillAmmo(a);
         }
         r.empty_since = 0;
-        log.info("[{s}] '{s}' joined as agent {d} ({s})", .{ r.codeSlice(), a.name(), c.agent, @tagName(a.team) });
+        if (!udp.is_web and r.is_ranked) if (r.server.playerOf(&from)) |p| {
+            if (r.seats[agent] != p) {
+                p.refs += 1;
+                r.seats[agent] = p;
+            }
+        };
+        if (r.queueing()) {
+            // each arrival keeps the queue open a little longer (up to a limit)
+            const now = udp.nowNs(r.server.io);
+            const o = r.server.opts;
+            const ext = now + @as(i96, @intFromFloat(o.queue_extend_s * std.time.ns_per_s));
+            const cap = r.queue_opened + @as(i96, @intFromFloat(o.queue_max_s * std.time.ns_per_s));
+            r.queue_until = @min(@max(r.queue_until, ext), cap);
+        } else if (!r.is_ranked and r.server.opts.lobby) r.fitBots();
+        log.info("[{s}] '{s}' joined as agent {d} ({s}){s}", .{ r.codeSlice(), a.name(), c.agent, @tagName(a.team), if (want != null) " (back to their seat)" else "" });
         return c;
     }
 
@@ -304,9 +479,26 @@ pub const Room = struct {
     fn dropClient(r: *Room, c: *ClientSlot) void {
         const a = &r.g.agents[c.agent];
         a.controller = .bot;
+        c.active = false;
+        // ranked, mid-match: a bot plays the seat under their name until
+        // they come back (and the result still counts for them)
+        if (r.is_ranked and r.queue_until == 0 and r.seats[c.agent] != null) {
+            bots.setSkill(&r.g, c.agent, r.clientMmr(c));
+            return;
+        }
+        if (r.seats[c.agent]) |p| {
+            r.server.releasePlayer(p);
+            r.seats[c.agent] = null;
+        }
         a.name_buf = r.default_names[c.agent];
         a.name_len = r.default_name_lens[c.agent];
-        c.active = false;
+    }
+
+    fn releaseSeats(r: *Room) void {
+        for (&r.seats) |*seat| if (seat.*) |p| {
+            r.server.releasePlayer(p);
+            seat.* = null;
+        };
     }
 };
 
@@ -345,13 +537,14 @@ pub const Server = struct {
         };
         s.rooms = try alloc.alloc(?*Room, if (opts.lobby) opts.max_rooms else 1);
         @memset(s.rooms, null);
-        if (!opts.lobby) _ = try s.openRoom(false);
+        if (!opts.lobby) _ = try s.openRoom(.quick);
     }
 
     pub fn deinit(s: *Server) void {
         if (s.sock) |*k| k.close();
         s.sock = null;
         for (s.rooms) |*r| if (r.*) |room| {
+            room.releaseSeats();
             alloc.destroy(room);
             r.* = null;
         };
@@ -449,6 +642,11 @@ pub const Server = struct {
         return if (s.playerOf(&c.addr)) |p| p.level() else 1;
     }
 
+    fn releasePlayer(s: *Server, p: PlayerRef) void {
+        if (udp.is_web) return;
+        if (s.accts) |a| a.release(p);
+    }
+
     fn signOut(s: *Server, conn: u32) void {
         if (udp.is_web) return;
         const si = &s.signed_in[conn & 0xff];
@@ -501,27 +699,28 @@ pub const Server = struct {
         const a = s.accts orelse return;
         const g = &r.g;
         const winner: u1 = if (g.score[0] >= game.ROUNDS_TO_WIN) 0 else 1;
-        // team strength: signed-in players' MMR, bots by difficulty
+        const ranked = r.ranked();
+        // who each agent's result belongs to: ranked, the seat (even if
+        // they left: leaving doesn't dodge a loss); otherwise whoever's on it
+        var owner: [game.MAX_AGENTS]?*accounts.Player = @splat(null);
+        for (g.agents[0..g.num_agents], 0..) |_, i| {
+            if (ranked) {
+                owner[i] = r.seats[i];
+            } else if (r.clientOn(@intCast(i))) |c| owner[i] = s.playerOf(&c.addr);
+        }
+        // team strength: players' MMR, bots' skill
         var sum: [2]f32 = .{ 0, 0 };
         var n: [2]f32 = .{ 0, 0 };
         for (g.agents[0..g.num_agents], 0..) |ag, i| {
-            var mmr = progress.botMmr(@intFromEnum(s.opts.difficulty));
-            for (r.clients) |c| {
-                if (c.active and c.agent == i) if (s.playerOf(&c.addr)) |p| {
-                    mmr = @floatFromInt(p.mmr);
-                };
-            }
+            const mmr: f32 = if (owner[i]) |p| @floatFromInt(p.mmr) else ag.bot.mmr;
             sum[ag.squad] += mmr;
             n[ag.squad] += 1;
         }
         const now_s: i64 = @intCast(@divTrunc(std.Io.Clock.real.now(s.io).nanoseconds, std.time.ns_per_s));
-        for (r.clients) |c| {
-            if (!c.active) continue;
-            const p = s.playerOf(&c.addr) orelse continue;
-            const ag = &g.agents[c.agent];
+        for (g.agents[0..g.num_agents], 0..) |*ag, i| {
+            const p = owner[i] orelse continue;
             const sq = ag.squad;
             const won = sq == winner;
-            const ranked = r.ranked();
             const delta: i32 = if (ranked) progress.mmrDelta(sum[sq] / @max(n[sq], 1), sum[~sq] / @max(n[~sq], 1), won) else 0;
             const rec: accounts.MatchRecord = .{
                 .time = now_s,
@@ -541,6 +740,8 @@ pub const Server = struct {
             p.addMatch(rec);
             a.save(p);
             log.info("[{s}] {s}: {s}, {d} xp, mmr {d} ({d:>3})", .{ r.codeSlice(), p.name(), if (won) "win" else "loss", rec.xp, p.mmr, delta });
+            const c = r.clientOn(@intCast(i)) orelse continue;
+            if (c.addr != .ws) continue;
             const id = c.addr.ws;
             s.sendJson(id, .{ .t = "result", .won = won, .xp = rec.xp, .mmr_delta = delta, .ranked = ranked, .level_up = p.level() > before });
             s.sendProfile(id, p);
@@ -554,6 +755,7 @@ pub const Server = struct {
             r.tick(now);
             if (s.opts.lobby and r.empty_since != 0 and now - r.empty_since > EMPTY_ROOM_TTL_NS) {
                 log.info("room {s} closed (empty)", .{r.codeSlice()});
+                r.releaseSeats();
                 alloc.destroy(r);
                 slot.* = null;
             }
@@ -637,14 +839,16 @@ pub const Server = struct {
             }
             f.room.dropClient(f.client);
         }
-        const room = s.roomFor(req) catch |e| {
+        const place = s.roomFor(from, req) catch |e| {
             s.reject(from, switch (e) {
                 error.NoRoom => .no_room,
                 error.Busy => .busy,
+                error.SignIn => .sign_in,
             });
             return;
         };
-        const c = room.join(from, req) orelse {
+        const room = place.room;
+        const c = room.join(from, req, place.seat) orelse {
             s.reject(from, .full);
             return;
         };
@@ -653,31 +857,77 @@ pub const Server = struct {
         s.send(&from, w.written());
     }
 
-    fn roomFor(s: *Server, req: proto.Connect) error{ NoRoom, Busy }!*Room {
-        if (!s.opts.lobby) return s.mainRoom();
+    const Place = struct { room: *Room, seat: ?u8 = null };
+
+    fn roomFor(s: *Server, from: Peer, req: proto.Connect) error{ NoRoom, Busy, SignIn }!Place {
+        if (!s.opts.lobby) return .{ .room = s.mainRoom() };
         switch (req.request) {
             .join => {
                 for (s.rooms) |slot| {
                     const r = slot orelse continue;
-                    if (std.ascii.eqlIgnoreCase(r.codeSlice(), req.room)) return r;
+                    if (r.is_ranked) continue;
+                    if (std.ascii.eqlIgnoreCase(r.codeSlice(), req.room)) return .{ .room = r };
                 }
                 return error.NoRoom;
             },
-            .create => return s.openRoom(true),
+            .create => return .{ .room = try s.openRoom(.private) },
             .quick => {
                 // the public match with the most players that still has room
                 var best: ?*Room = null;
                 for (s.rooms) |slot| {
                     const r = slot orelse continue;
-                    if (r.private or r.g.phase == .match_end or r.pickAgent() == null) continue;
+                    if (r.private or r.is_ranked or r.g.phase == .match_end or r.pickAgent() == null) continue;
                     if (best == null or r.humans() > best.?.humans()) best = r;
                 }
-                return best orelse s.openRoom(false);
+                return .{ .room = best orelse try s.openRoom(.quick) };
             },
+            .ranked => return s.rankedPlace(from),
         }
     }
 
-    fn openRoom(s: *Server, private: bool) error{Busy}!*Room {
+    /// Ranked: back to a match you left, else the queue closest to your
+    /// rank (the window widens the longer a queue has waited), else a new one.
+    fn rankedPlace(s: *Server, from: Peer) error{ NoRoom, Busy, SignIn }!Place {
+        var my: f32 = progress.START_MMR;
+        if (!udp.is_web) {
+            const p = s.playerOf(&from);
+            // with accounts, ranked is for signed-in players
+            if (s.accts != null and p == null) return error.SignIn;
+            if (p) |pl| {
+                my = @floatFromInt(pl.mmr);
+                for (s.rooms) |slot| {
+                    const r = slot orelse continue;
+                    if (!r.is_ranked or r.queue_until != 0 or r.g.phase == .match_end) continue;
+                    for (r.seats, 0..) |seat, i| {
+                        if (seat == pl and r.clientOn(@intCast(i)) == null) return .{ .room = r, .seat = @intCast(i) };
+                    }
+                }
+            }
+        }
+        const now = udp.nowNs(s.io);
+        var best: ?*Room = null;
+        var best_gap: f32 = std.math.inf(f32);
+        for (s.rooms) |slot| {
+            const r = slot orelse continue;
+            if (!r.queueing() or r.humans() >= MAX_CLIENTS) continue;
+            var sum: f32 = 0;
+            var n: f32 = 0;
+            for (&r.clients) |*c| if (c.active) {
+                sum += r.clientMmr(c);
+                n += 1;
+            };
+            const gap = @abs((if (n > 0) sum / n else my) - my);
+            const waited: f32 = @floatFromInt(@divTrunc(now - r.queue_opened, std.time.ns_per_s));
+            if (gap <= 250 + 15 * waited and gap < best_gap) {
+                best = r;
+                best_gap = gap;
+            }
+        }
+        return .{ .room = best orelse try s.openRoom(.ranked) };
+    }
+
+    fn openRoom(s: *Server, kind: RoomKind) error{Busy}!*Room {
+        const private = kind == .private;
         const slot = for (s.rooms) |*r| {
             if (r.* == null) break r;
         } else return error.Busy;
@@ -694,9 +944,13 @@ pub const Server = struct {
                 } else false;
                 if (!clash) break;
             }
-            log.info("room {s} opened ({s})", .{ r.codeSlice(), if (private) "private" else "public" });
+            log.info("room {s} opened ({t})", .{ r.codeSlice(), kind });
         }
         slot.* = r;
+        if (kind == .ranked) {
+            r.is_ranked = true;
+            r.openQueue(udp.nowNs(s.io));
+        }
         return r;
     }
 };

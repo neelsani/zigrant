@@ -84,3 +84,48 @@ test "events are delivered reliably and in order" {
     }
     try std.testing.expect(got > 10);
 }
+
+test "ranked: the queue fills with bots matched to the players, then the match starts" {
+    const h = try std.testing.allocator.create(Harness);
+    defer std.testing.allocator.destroy(h);
+    h.threaded = .init(std.testing.allocator, .{});
+    defer h.threaded.deinit();
+    const io = h.threaded.io();
+    // a short queue, so the test doesn't wait 20 s
+    try h.srv.init(io, .{ .port = 0, .local_only = true, .seed = 7, .lobby = true, .queue_wait_s = 0.4, .queue_extend_s = 0.2, .queue_max_s = 1 });
+    defer h.srv.deinit();
+    try h.cl.initRoom(io, .{ .udp = udp.loopback(h.srv.port()) }, "Ranked", false, .{ .request = .ranked });
+    defer h.cl.deinit();
+
+    var steps: usize = 0;
+    while (steps < 400 and !h.cl.have_snapshot) : (steps += 1) h.step(.{});
+    try std.testing.expect(h.cl.have_snapshot);
+    const room = h.srv.rooms[0].?;
+    try std.testing.expect(room.is_ranked);
+    try std.testing.expect(room.queueing());
+    try std.testing.expectEqual(game.Phase.warmup, room.g.phase);
+    try std.testing.expectEqual(game.Phase.warmup, h.cl.world.phase);
+
+    // warmup: nobody gets hurt
+    room.g.damage(1, 6, 50, .halberd, false);
+    try std.testing.expectEqual(@as(f32, 100), room.g.agents[1].hp);
+
+    // the queue closes on its own (wall-clock), and the match starts
+    var waited: usize = 0;
+    while (room.queueing() and waited < 2000) : (waited += 1) {
+        h.step(.{});
+        h.threaded.io().sleep(.fromNanoseconds(1 * std.time.ns_per_ms), .awake) catch {};
+    }
+    try std.testing.expect(!room.queueing());
+    try std.testing.expectEqual(game.Phase.buy, room.g.phase);
+    try std.testing.expect(room.ranked());
+    // one player, nine bots, all at the player's rank (no account: the start)
+    var humans: usize = 0;
+    for (room.g.agents[0..room.g.num_agents]) |a| {
+        if (a.controller == .human) humans += 1 else try std.testing.expect(@abs(a.bot.mmr - shared.progress.START_MMR) < 100);
+    }
+    try std.testing.expectEqual(@as(usize, 1), humans);
+    // the client is told which agent it plays now
+    for (0..200) |_| h.step(.{});
+    try std.testing.expectEqual(game.Controller.human, room.g.agents[h.cl.agent].controller);
+}

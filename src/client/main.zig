@@ -228,6 +228,12 @@ fn activateMenu(item: hud.MenuItem) void {
     switch (item) {
         .practice => beginSession(.practice),
         .quick => beginSession(.{ .online = .{ .request = .quick } }),
+        // ranked needs an account: start signing in instead (the server
+        // would only turn us away)
+        .ranked => if (state.auth.status() == .signed_in)
+            beginSession(.{ .online = .{ .request = .ranked } })
+        else
+            state.auth.begin(),
         .create => beginSession(.{ .online = .{ .request = .create } }),
         .join => {
             if (!ui.entering_code) {
@@ -285,8 +291,8 @@ fn titleKey(k: sapp.Keycode) void {
         .ENTER, .KP_ENTER => activateMenu(.join),
         else => {},
     } else switch (k) {
-        .UP, .W => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + 3) % 4),
-        .DOWN, .S => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + 1) % 4),
+        .UP, .W => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + hud.MenuItem.count - 1) % hud.MenuItem.count),
+        .DOWN, .S => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + 1) % hud.MenuItem.count),
         .ENTER, .KP_ENTER, .SPACE => activateMenu(ui.menu_sel),
         else => {},
     }
@@ -424,6 +430,8 @@ export fn init() void {
         // quick | create | a room code: straight into an online match
         const choice: NetClientMod.RoomChoice = if (std.mem.eql(u8, s, "quick"))
             .{ .request = .quick }
+        else if (std.mem.eql(u8, s, "ranked"))
+            .{ .request = .ranked }
         else if (std.mem.eql(u8, s, "create"))
             .{ .request = .create }
         else

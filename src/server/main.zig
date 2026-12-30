@@ -21,6 +21,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
 
     var opts: server.Options = .{};
+    var sim_n: u32 = 0;
+    var sim_mmr: [2]f32 = .{ 1000, 1000 };
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -49,12 +51,19 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--data") and i + 1 < args.len) {
             i += 1;
             opts.data_dir = args[i];
+        } else if (std.mem.eql(u8, a, "--sim") and i + 1 < args.len) {
+            i += 1;
+            sim_n = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--sim-mmr") and i + 2 < args.len) {
+            sim_mmr = .{ try std.fmt.parseFloat(f32, args[i + 1]), try std.fmt.parseFloat(f32, args[i + 2]) };
+            i += 2;
         } else if (std.mem.eql(u8, a, "--no-udp")) {
             opts.no_udp = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
             std.debug.print(
                 \\usage: zigrant-server [--port N] [--difficulty easy|normal|hard] [--local]
                 \\                      [--lobby [--rooms N] [--ws IP:PORT] [--no-udp] [--data DIR]]
+                \\       zigrant-server --sim N [--sim-mmr SQUAD0 SQUAD1]   bot-vs-bot matches, stats
                 \\
             , .{});
             return;
@@ -64,6 +73,11 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     opts.seed = @truncate(@as(u128, @bitCast(@as(i128, udpNow(init.io)))));
+    if (sim_n > 0) {
+        // bot-vs-bot matches, no network: how the bots play
+        shared.sim.report(sim_n, .{ .seed = opts.seed, .mmr = sim_mmr });
+        return;
+    }
 
     const srv = try arena.create(server.Server);
     try srv.init(init.io, opts);
