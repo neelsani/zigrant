@@ -179,6 +179,7 @@ const Btn = struct {
     const flash: u16 = 1 << 9;
     const dash: u16 = 1 << 10;
     const restart: u16 = 1 << 11;
+    const infinite_ammo: u16 = 1 << 12;
 };
 
 fn writeCmd(w: *Writer, c: Cmd) void {
@@ -199,6 +200,7 @@ fn writeCmd(w: *Writer, c: Cmd) void {
     if (c.flash) b |= Btn.flash;
     if (c.dash) b |= Btn.dash;
     if (c.restart) b |= Btn.restart;
+    if (c.infinite_ammo) b |= Btn.infinite_ammo;
     w.u16_(b);
     w.u8_(if (c.switch_slot) |s| @as(u8, @intFromEnum(s)) + 1 else 0);
     w.u8_(if (c.buy) |i| i + 1 else 0);
@@ -226,6 +228,7 @@ fn readCmd(r: *Reader, seq: u32) Cmd {
     c.flash = b & Btn.flash != 0;
     c.dash = b & Btn.dash != 0;
     c.restart = b & Btn.restart != 0;
+    c.infinite_ammo = b & Btn.infinite_ammo != 0;
     const s = r.u8_();
     c.switch_slot = switch (s) {
         1 => .primary,

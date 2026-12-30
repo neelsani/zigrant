@@ -544,6 +544,7 @@ fn loadSettings() void {
         if (std.mem.eql(u8, k, "crosshair")) state.ui.crosshair = @intFromFloat(m.clamp(x, 0, hud.crosshairs.len - 1));
         if (std.mem.eql(u8, k, "highlight")) state.ui.highlight = @intFromFloat(m.clamp(x, 0, hud.highlights.len - 1));
         if (std.mem.eql(u8, k, "volume")) audio.master = m.clamp(x, 0, 1);
+        if (std.mem.eql(u8, k, "infinite_ammo")) state.ui.infinite_ammo = x != 0;
         for (std.enums.values(game.Difficulty)) |d| {
             var kb: [24]u8 = undefined;
             const name = std.fmt.bufPrint(&kb, "best_{s}", .{@tagName(d)}) catch continue;
@@ -556,7 +557,7 @@ fn loadSettings() void {
 
 fn saveSettings() void {
     var buf: [2048]u8 = undefined;
-    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\nhighlight {d}\nvolume {d:.2}\neffects {d:.2}\ninterface {d:.2}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair, state.ui.highlight, audio.master, audio.effects, audio.interface }) catch return).len;
+    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\nhighlight {d}\nvolume {d:.2}\neffects {d:.2}\ninterface {d:.2}\ninfinite_ammo {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair, state.ui.highlight, audio.master, audio.effects, audio.interface, @intFromBool(state.ui.infinite_ammo) }) catch return).len;
     for (std.enums.values(game.Difficulty)) |d| {
         const best = state.ui.trainer_best[@intFromEnum(d)];
         if (best > 0) len += (std.fmt.bufPrint(buf[len..], "best_{s} {d}\n", .{ @tagName(d), best }) catch break).len;
@@ -843,6 +844,7 @@ fn buildCmd() game.Cmd {
     cmd.flash = keyPressed(.E);
     cmd.dash = keyPressed(.C);
     if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
+    cmd.infinite_ammo = state.mode == .practice and state.ui.infinite_ammo;
     // the aim trainer: a new session starts the stats over
     if (state.ui.trainer and cmd.restart) {
         state.ui.range = .{};
@@ -975,6 +977,10 @@ export fn frame() void {
         }
         if (keyPressed(.O)) {
             ui.highlight = @intCast((ui.highlight + 1) % hud.highlights.len);
+            changed = true;
+        }
+        if (keyPressed(.U)) {
+            ui.infinite_ammo = !ui.infinite_ammo;
             changed = true;
         }
         // volumes in steps of 10% (1% with shift): [ ] master, ; ' effects,

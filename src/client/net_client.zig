@@ -348,6 +348,8 @@ pub const NetClient = struct {
             .buy_phase = w.phase == .buy,
             .fire_allowed = w.phase != .buy,
             .rooted = rooted,
+            // the client only asks for this in practice, where it's honoured
+            .infinite_ammo = cmd.infinite_ammo,
         });
     }
 

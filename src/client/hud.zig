@@ -175,6 +175,8 @@ pub const UiState = struct {
     sensitivity: f32 = 0.4,
     /// master volume before M muted it
     unmute_to: f32 = 1,
+    /// practice and aim trainer: shots don't use ammo, no reloads
+    infinite_ammo: bool = false,
     scoped_mult: f32 = 1.0,
     difficulty: game.Difficulty = .normal,
     /// cursor position (pixels) while the shop is open
@@ -377,6 +379,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
             lbl(24 * S, H - 26 * S, 4.2 * TS, MUTED4, .left, "{s}", .{if (view.trainer) "ENTER  RESTART    B  SHOP (ANY GUN)" else "ENTER  RESTART ROUND"});
         }
         drawRange(&ui.range);
+        if (ui.infinite_ammo) lbl(24 * S, H - 48 * S, 4.2 * TS, GOLD4, .left, "UNLIMITED AMMO  (U IN PAUSE MENU)", .{});
     } else if (!p.alive and g.phase != .match_end) {
         lbl(W * 0.5, H - 150 * S, 5 * TS, DIM4, .center, "SPECTATING {s}", .{g.agents[view.spectate].name()});
         keyHint(W * 0.5, H - 124 * S, "LMB", "NEXT PLAYER", .{});
@@ -399,7 +402,10 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         keyHint(W * 0.5 - 130 * S, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
         keyHint(W * 0.5 + 110 * S, H * 0.42 + 150 * S, "X", "CROSSHAIR: {s}", .{crosshairs[@min(ui.crosshair, crosshairs.len - 1)].name});
         keyHint(W * 0.5, H * 0.42 + 184 * S, "O", "ENEMY HIGHLIGHT: {s}", .{highlights[@min(ui.highlight, highlights.len - 1)].name});
-        drawVolumes(W * 0.5, H * 0.42 + 222 * S);
+        if (view.practice) {
+            keyHint(W * 0.5, H * 0.42 + 218 * S, "U", "UNLIMITED AMMO: {s}", .{if (ui.infinite_ammo) "ON" else "OFF"});
+            drawVolumes(W * 0.5, H * 0.42 + 256 * S);
+        } else drawVolumes(W * 0.5, H * 0.42 + 222 * S);
     }
 
     // flash overlay last so it covers everything

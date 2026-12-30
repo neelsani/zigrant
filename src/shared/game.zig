@@ -105,6 +105,8 @@ pub const Cmd = struct {
     dash: bool = false,
     /// practice only: skip the buy phase, or restart the round
     restart: bool = false,
+    /// practice / aim trainer only: the magazine never runs down
+    infinite_ammo: bool = false,
     /// cosmetic: equip skin [1] on weapon [0]
     equip: ?[2]u8 = null,
     switch_slot: ?Slot = null,
@@ -251,6 +253,8 @@ pub const StepCtx = struct {
     buy_phase: bool,
     fire_allowed: bool,
     rooted: bool,
+    /// shots don't use ammo and nothing reloads (practice setting)
+    infinite_ammo: bool = false,
 };
 
 pub const Shot = struct {
@@ -400,7 +404,11 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     const si = a.slotIndex();
     const melee = cw.category == .melee;
 
-    if (!melee) {
+    if (ctx.infinite_ammo and !melee) {
+        // practice: a full magazine, always; no reloading
+        a.mag[si] = cw.mag;
+        a.reload_t = 0;
+    } else if (!melee) {
         if (a.reload_t > 0) {
             a.reload_t -= dt;
             if (a.reload_t <= 0) {
@@ -486,7 +494,7 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
             a.fire_cd = cw.interval(aimed);
         }
         if (a.burst_left > 0) a.burst_left -= 1;
-        if (!melee) a.mag[si] -= 1;
+        if (!melee and !ctx.infinite_ammo) a.mag[si] -= 1;
         if (a.mag[si] == 0 and !melee) a.burst_left = 0;
         a.muzzle_t = if (melee) 0 else 0.05;
 
@@ -1081,6 +1089,8 @@ pub const Game = struct {
             .buy_phase = g.phase == .buy,
             .fire_allowed = g.phase != .buy,
             .rooted = rooted,
+            // only where it's yours to set: practice and the aim trainer
+            .infinite_ammo = cmd.infinite_ammo and a.controller == .human and (g.practice or g.trainer != null),
         });
         if (out.footstep) {
             g.emit(.{ .kind = .footstep, .pos = a.pos, .agent = idx });
@@ -1686,4 +1696,29 @@ test "weapons: heavy MG fire rate ramps up" {
     // 0.5 s at ~12-13.8 rps vs 0.5 s at 15.6 rps
     try std.testing.expect(first_half >= 5 and first_half <= 7);
     try std.testing.expect(later >= 7 and later <= 8);
+}
+
+test "practice: unlimited ammo keeps the magazine full; online it's ignored" {
+    for ([_]bool{ true, false }) |practice| {
+        const g = try std.testing.allocator.create(Game);
+        defer std.testing.allocator.destroy(g);
+        g.* = Game.init(3, .normal);
+        g.practice = practice;
+        g.agents[0].controller = .human;
+        g.phase = .action;
+        g.phase_t = ROUND_TIME;
+        const a = &g.agents[0];
+        const si = a.slotIndex();
+        const full = a.mag[si];
+        var cmds: [MAX_AGENTS]Cmd = @splat(.{});
+        for (0..TICK_RATE * 2) |t| {
+            cmds[0] = .{ .seq = @intCast(t + 1), .fire = t % 2 == 0, .infinite_ammo = true, .yaw = a.yaw, .pitch = 0.6 };
+            g.update(TICK_DT, &cmds);
+            if (!a.alive) break;
+        }
+        if (practice) {
+            try std.testing.expectEqual(full, a.mag[si]);
+            try std.testing.expectEqual(@as(f32, 0), a.reload_t);
+        } else try std.testing.expect(a.mag[si] < full or a.reload_t > 0);
+    }
 }
