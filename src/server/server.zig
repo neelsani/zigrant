@@ -573,6 +573,7 @@ pub const Server = struct {
         // with WebSocket clients, check their queue at least this often
         const ws_wait: i96 = std.time.ns_per_ms;
         var next = udp.nowNs(s.io);
+        var load: Load = .{ .since = next };
         while (!stop.load(.acquire)) {
             // wait for packets until the next tick is due
             while (true) {
@@ -585,12 +586,60 @@ pub const Server = struct {
                     if (k.pollTimeout(&s.recv_buf, wait)) |pkt| s.handlePacket(.{ .udp = pkt.from }, pkt.data);
                 } else s.io.sleep(.fromNanoseconds(@intCast(wait)), .awake) catch {};
             }
+            const t0 = udp.nowNs(s.io);
             s.tick();
             next += tick_ns;
             // if we fell far behind (debugger, sleep), don't spiral
             const now = udp.nowNs(s.io);
-            if (now - next > tick_ns * 16) next = now;
+            load.add(now - t0, now - next > tick_ns);
+            if (now - next > tick_ns * 16) {
+                next = now;
+                load.skipped += 1;
+            }
+            if (now - load.since >= 30 * std.time.ns_per_s) {
+                s.logLoad(&load, now);
+                load = .{ .since = now };
+            }
         }
+    }
+
+    /// How busy the tick loop has been (logged every 30 s while there are
+    /// matches): one thread runs every room, so this is the capacity gauge.
+    const Load = struct {
+        since: i96,
+        ticks: u64 = 0,
+        sum: i96 = 0,
+        max: i96 = 0,
+        /// ticks that ran more than a tick late
+        late: u64 = 0,
+        /// times it gave up catching up
+        skipped: u32 = 0,
+
+        fn add(l: *Load, took: i96, late: bool) void {
+            l.ticks += 1;
+            l.sum += took;
+            l.max = @max(l.max, took);
+            l.late += @intFromBool(late);
+        }
+    };
+
+    fn logLoad(s: *Server, l: *const Load, now: i96) void {
+        var rooms: usize = 0;
+        var clients: usize = 0;
+        for (s.rooms) |slot| if (slot) |r| {
+            rooms += 1;
+            clients += r.humans();
+        };
+        if (rooms == 0 or l.ticks == 0) return;
+        const ms = 1.0 / @as(f64, std.time.ns_per_ms);
+        const span: f64 = @floatFromInt(now - l.since);
+        const avg = @as(f64, @floatFromInt(l.sum)) / @as(f64, @floatFromInt(l.ticks));
+        log.info("load: {d} rooms, {d} players; tick {d:.2} ms avg, {d:.2} max (budget {d:.2}); {d:.0}% busy, {d} late, {d} skipped", .{
+            rooms,                                  clients,
+            avg * ms,                               @as(f64, @floatFromInt(l.max)) * ms,
+            1000.0 / @as(f64, game.TICK_RATE),      @as(f64, @floatFromInt(l.sum)) / span * 100,
+            l.late,                                 l.skipped,
+        });
     }
 
     fn hasWs(s: *const Server) bool {

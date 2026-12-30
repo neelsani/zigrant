@@ -38,6 +38,21 @@ pub fn build(b: *std.Build) !void {
     run_server.step.dependOn(b.getInstallStep());
     b.step("server", "Run the dedicated server").dependOn(&run_server.step);
 
+    // zigrant-load: headless clients for load-testing a lobby server
+    // (zig-out/bin/zigrant-load --server wss://.../play --rooms 4)
+    if (!is_web) {
+        const load_exe = b.addExecutable(.{
+            .name = "zigrant-load",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/client/loadtest.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "shared", .module = mod_shared }},
+            }),
+        });
+        b.installArtifact(load_exe);
+    }
+
     // -Dserver-only: just the dedicated server and the tests (servers don't
     // need the client's graphics and sound libraries)
     const server_only = b.option(bool, "server-only", "Build only the dedicated server") orelse false;
