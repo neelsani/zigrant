@@ -7,6 +7,7 @@ const m = @import("math.zig");
 const mapmod = @import("map.zig");
 const wpn = @import("weapons.zig");
 const bots = @import("bots.zig");
+const trainermod = @import("trainer.zig");
 
 const Vec3 = m.Vec3;
 const Aabb = m.Aabb;
@@ -669,6 +670,8 @@ pub const Game = struct {
     /// demo footage: everyone can afford a full buy every round
     rich: bool = false,
     practice_restart_t: f32 = 0,
+    /// aim trainer session (trainer.zig), in place of rounds
+    trainer: ?trainermod.Trainer = null,
 
     pub fn init(seed: u64, difficulty: Difficulty) Game {
         var g: Game = .{ .map = Map.init(), .rng = .init(seed), .difficulty = difficulty };
@@ -902,7 +905,9 @@ pub const Game = struct {
         g.tick +%= 1;
         g.time += dt;
 
-        if (g.practice) {
+        if (g.trainer != null) {
+            trainermod.tick(g, dt, cmds);
+        } else if (g.practice) {
             for (g.agents[0..g.num_agents], 0..) |a, i| {
                 if (a.controller != .human or !cmds[i].restart) continue;
                 if (g.phase == .buy) {
@@ -927,8 +932,8 @@ pub const Game = struct {
             }
         }
 
-        g.phase_t -= dt;
-        switch (g.phase) {
+        if (g.trainer == null) g.phase_t -= dt;
+        if (g.trainer == null) switch (g.phase) {
             .warmup => {},
             .buy => if (g.phase_t <= 0) {
                 g.phase = .action;
@@ -945,7 +950,7 @@ pub const Game = struct {
             },
             .round_end => if (g.phase_t <= 0) g.nextRound(),
             .match_end => if (g.phase_t <= 0) g.restartMatch(),
-        }
+        };
 
         for (0..g.num_agents) |i| {
             const a = &g.agents[i];
@@ -957,7 +962,12 @@ pub const Game = struct {
                 a.death_t += dt;
                 continue;
             }
-            const cmd = if (a.controller == .human) cmds[i] else bots.think(g, @intCast(i), dt);
+            const cmd = if (a.controller == .human)
+                cmds[i]
+            else if (g.trainer != null)
+                trainermod.think(g, @intCast(i), dt)
+            else
+                bots.think(g, @intCast(i), dt);
             g.simulateAgent(@intCast(i), cmd, dt);
         }
 
@@ -969,6 +979,7 @@ pub const Game = struct {
     }
 
     fn checkWin(g: *Game) void {
+        if (g.trainer != null) return;
         if (g.phase != .action and g.phase != .planted) return;
         const att = g.teamAlive(.attack);
         const def = g.teamAlive(.defend);
@@ -1004,7 +1015,8 @@ pub const Game = struct {
     // Economy
 
     pub fn buy(g: *Game, idx: u8, item: wpn.ShopItem) bool {
-        if (g.phase != .buy) return false;
+        // the aim trainer: try any gun, any time
+        if (g.phase != .buy and g.trainer == null) return false;
         const a = &g.agents[idx];
         const price = wpn.shopPrice(item);
         if (a.credits < price) {

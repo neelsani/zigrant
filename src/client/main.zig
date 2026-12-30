@@ -2,7 +2,8 @@
 //!
 //!   zigrant                         title screen; click starts local practice
 //!   zigrant --connect host[:port]   join a dedicated server
-//!   options: --name NAME  --practice (skip title)  --autopilot (bot drives you)
+//!   options: --name NAME  --practice (skip title)  --trainer (aim trainer)
+//!            --autopilot (bot drives you)
 const std = @import("std");
 const sokol = @import("sokol");
 const sg = sokol.gfx;
@@ -49,6 +50,8 @@ const DEFAULT_SERVER = "wss://play.zigrant.neels.dev:60719/play";
 const Session = union(enum) {
     /// a server of your own, in-process (practice vs bots)
     practice,
+    /// the same, as an aim trainer (moving dummies, 60 s sessions)
+    trainer,
     /// a UDP server by address (--connect)
     direct: udp.Address,
     /// the online lobby
@@ -75,6 +78,7 @@ const state = struct {
     var name_len: usize = 0;
     var autopilot = false;
     var autostart = false;
+    var autostart_trainer = false;
 
     var local: server_lib.LocalServer = undefined;
     var local_running = false;
@@ -175,12 +179,16 @@ fn startSession(kind: Session) void {
             state.mode = .remote;
             break :blk .{ .ws = state.server_url };
         },
-        .practice => blk: {
+        .practice, .trainer => blk: {
             state.mode = .practice;
+            state.ui.trainer = kind == .trainer;
+            state.ui.trainer_over = false;
+            state.ui.range = .{};
             state.local.start(.{
                 .port = 0,
                 .difficulty = state.ui.difficulty,
-                .practice = true,
+                .practice = kind == .practice,
+                .trainer = kind == .trainer,
                 .rich = state.demo,
                 .seed = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(state.io))))),
             }) catch |e| {
@@ -227,6 +235,7 @@ fn activateMenu(item: hud.MenuItem) void {
     const ui = &state.ui;
     switch (item) {
         .practice => beginSession(.practice),
+        .trainer => beginSession(.trainer),
         .quick => beginSession(.{ .online = .{ .request = .quick } }),
         // ranked needs an account: start signing in instead (the server
         // would only turn us away)
@@ -260,6 +269,7 @@ fn backToTitle() void {
     state.ui.paused = false;
     state.ui.buy_open = false;
     state.ui.room_len = 0;
+    state.ui.trainer = false;
     state.mode = .title;
     sapp.lockMouse(false);
 }
@@ -441,7 +451,7 @@ export fn init() void {
     }
     if (state.autostart or state.connect_addr != null) {
         state.ui.started = true;
-        startSession(if (state.connect_addr) |a| .{ .direct = a } else .practice);
+        startSession(if (state.connect_addr) |a| .{ .direct = a } else if (state.autostart_trainer) .trainer else .practice);
         if (!state.autopilot) sapp.lockMouse(true);
     }
 }
@@ -533,12 +543,24 @@ fn loadSettings() void {
         if (std.mem.eql(u8, k, "scoped")) state.ui.scoped_mult = m.clamp(x, 0.01, 3);
         if (std.mem.eql(u8, k, "crosshair")) state.ui.crosshair = @intFromFloat(m.clamp(x, 0, hud.crosshairs.len - 1));
         if (std.mem.eql(u8, k, "highlight")) state.ui.highlight = @intFromFloat(m.clamp(x, 0, hud.highlights.len - 1));
+        if (std.mem.eql(u8, k, "volume")) audio.master = m.clamp(x, 0, 1);
+        for (std.enums.values(game.Difficulty)) |d| {
+            var kb: [24]u8 = undefined;
+            const name = std.fmt.bufPrint(&kb, "best_{s}", .{@tagName(d)}) catch continue;
+            if (std.mem.eql(u8, k, name)) state.ui.trainer_best[@intFromEnum(d)] = @intFromFloat(m.clamp(x, 0, 10000));
+        }
+        if (std.mem.eql(u8, k, "effects")) audio.effects = m.clamp(x, 0, 1);
+        if (std.mem.eql(u8, k, "interface")) audio.interface = m.clamp(x, 0, 1);
     }
 }
 
 fn saveSettings() void {
     var buf: [2048]u8 = undefined;
-    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\nhighlight {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair, state.ui.highlight }) catch return).len;
+    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\nhighlight {d}\nvolume {d:.2}\neffects {d:.2}\ninterface {d:.2}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair, state.ui.highlight, audio.master, audio.effects, audio.interface }) catch return).len;
+    for (std.enums.values(game.Difficulty)) |d| {
+        const best = state.ui.trainer_best[@intFromEnum(d)];
+        if (best > 0) len += (std.fmt.bufPrint(buf[len..], "best_{s} {d}\n", .{ @tagName(d), best }) catch break).len;
+    }
     for (std.enums.values(wpn.WeaponId)) |wid| {
         const si = state.loadout[@intFromEnum(wid)];
         if (si == 0) continue;
@@ -821,6 +843,12 @@ fn buildCmd() game.Cmd {
     cmd.flash = keyPressed(.E);
     cmd.dash = keyPressed(.C);
     if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
+    // the aim trainer: a new session starts the stats over
+    if (state.ui.trainer and cmd.restart) {
+        state.ui.range = .{};
+        state.ui.trainer_over = false;
+        first_hit = @splat(0);
+    }
     if (state.mode == .practice and keyPressed(.BACKSPACE)) state.ui.range = .{};
     for (state.equip_pending, 0..) |pending, wi| {
         if (!pending) continue;
@@ -829,7 +857,7 @@ fn buildCmd() game.Cmd {
         break;
     }
 
-    const shop_open = state.ui.buy_open and g.phase == .buy;
+    const shop_open = state.ui.buy_open and (g.phase == .buy or state.ui.trainer);
     if (shop_open or (state.debug_ads and state.pending_buy != null and g.phase == .buy)) {
         cmd.buy = state.pending_buy;
         state.pending_buy = null;
@@ -949,6 +977,32 @@ export fn frame() void {
             ui.highlight = @intCast((ui.highlight + 1) % hud.highlights.len);
             changed = true;
         }
+        // volumes in steps of 10% (1% with shift): [ ] master, ; ' effects,
+        // 9 0 interface; M mutes / unmutes
+        const vstep: f32 = if (big) 0.01 else 0.1;
+        const vols = [_]struct { v: *f32, down: sapp.Keycode, up: sapp.Keycode }{
+            .{ .v = &audio.master, .down = .LEFT_BRACKET, .up = .RIGHT_BRACKET },
+            .{ .v = &audio.effects, .down = .SEMICOLON, .up = .APOSTROPHE },
+            .{ .v = &audio.interface, .down = ._9, .up = ._0 },
+        };
+        for (vols) |vk| {
+            if (keyPressed(vk.down)) {
+                vk.v.* = @max(0, @round((vk.v.* - vstep) * 100) / 100);
+                changed = true;
+            }
+            if (keyPressed(vk.up)) {
+                vk.v.* = @min(1, @round((vk.v.* + vstep) * 100) / 100);
+                changed = true;
+            }
+        }
+        if (keyPressed(.M)) {
+            if (audio.master > 0) {
+                ui.unmute_to = audio.master;
+                audio.master = 0;
+            } else audio.master = if (ui.unmute_to > 0) ui.unmute_to else 1;
+            changed = true;
+        }
+        if (changed and audio.master > 0) audio.play(.buy, 0.5, 0);
         if (changed) saveSettings();
         if (keyPressed(.Q)) {
             // leave the match for the title menu
@@ -1009,7 +1063,25 @@ export fn frame() void {
         }
         if (state.inspect_t > 0) state.inspect_t = @max(0, state.inspect_t - dt);
         if (state.inspect_t <= 0) state.inspect_len = 0;
-        if (g.phase != .buy and getenv("ZIGRANT_DEBUG_SHOP") == null) ui.buy_open = false;
+        if (g.phase != .buy and !ui.trainer and getenv("ZIGRANT_DEBUG_SHOP") == null) ui.buy_open = false;
+        // aim trainer: a session just ended, keep the best
+        if (ui.trainer) {
+            const over = g.phase == .round_end;
+            if (over and !ui.trainer_over) {
+                const d = @intFromEnum(ui.difficulty);
+                ui.trainer_new_best = ui.range.kills > ui.trainer_best[d];
+                if (ui.trainer_new_best) {
+                    ui.trainer_best[d] = ui.range.kills;
+                    saveSettings();
+                }
+                ui.buy_open = false;
+            }
+            ui.trainer_over = over;
+            if (over and keyPressed(.Q)) {
+                backToTitle();
+                return;
+            }
+        }
         // the shop uses a free cursor; gameplay uses a locked one
         if (!ui.paused and !state.autopilot) {
             if (ui.buy_open and sapp.mouseLocked()) sapp.lockMouse(false);
@@ -1081,6 +1153,7 @@ export fn frame() void {
         .fps = fpsUpdate(dt).fps,
         .frame_ms = fps_state.ms,
         .practice = state.mode == .practice,
+        .trainer = state.ui.trainer,
         .loadout = state.loadout,
         .status = state.status_buf[0..state.status_len],
     };
@@ -1297,10 +1370,16 @@ pub fn main(init_: std.process.Init) !void {
             state.sens_from_cli = true;
         } else if (std.mem.eql(u8, a, "--practice")) {
             state.autostart = true;
+        } else if (std.mem.eql(u8, a, "--trainer")) {
+            state.autostart = true;
+            state.autostart_trainer = true;
+        } else if (std.mem.eql(u8, a, "--difficulty") and i + 1 < args.len) {
+            i += 1;
+            state.ui.difficulty = std.meta.stringToEnum(game.Difficulty, args[i]) orelse state.ui.difficulty;
         } else if (std.mem.eql(u8, a, "--autopilot")) {
             state.autopilot = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("usage: zigrant [--connect host[:port]] [--name NAME] [--practice] [--autopilot] [--sens S] [--scoped-sens M]\n", .{});
+            std.debug.print("usage: zigrant [--connect host[:port]] [--name NAME] [--practice | --trainer [--difficulty easy|normal|hard]] [--autopilot] [--sens S] [--scoped-sens M]\n", .{});
             return;
         }
     }

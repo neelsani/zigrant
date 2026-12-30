@@ -92,7 +92,23 @@ var voices: [MAX_VOICES]Voice = undefined;
 var num_voices: usize = 0;
 var mix_buf: [4096 * 2]f32 = undefined;
 var ok = false;
-pub var master: f32 = 0.6;
+/// Volume settings, 0..1 (pause menu). Master scales everything; effects
+/// the world (guns, steps, grenades); interface the cues that are about
+/// you (hit and kill confirms, the shop, round results, plant/defuse).
+pub var master: f32 = 1;
+pub var effects: f32 = 1;
+pub var interface: f32 = 1;
+/// the mix level at master 100%
+const MIX = 0.6;
+
+pub const Category = enum { effects, interface };
+
+pub fn categoryOf(s: Sound) Category {
+    return switch (s) {
+        .hit_body, .hit_head, .kill, .planted, .defused, .buy, .deny, .win, .loss, .inspect => .interface,
+        else => if (@intFromEnum(s) >= @intFromEnum(Sound.kill_ember_1) and @intFromEnum(s) <= @intFromEnum(Sound.finisher_nova)) .interface else .effects,
+    };
+}
 
 var seed: u32 = 0x1234567;
 fn noise() f32 {
@@ -370,8 +386,12 @@ pub fn shutdown() void {
 }
 
 /// Play a sound. `pan` -1..1 (left..right), `gain` 0..1.
-pub fn play(s: Sound, gain: f32, pan: f32) void {
-    if (gain <= 0.01) return;
+pub fn play(s: Sound, gain_in: f32, pan: f32) void {
+    const gain = gain_in * switch (categoryOf(s)) {
+        .effects => effects,
+        .interface => interface,
+    };
+    if (gain <= 0.01 or master <= 0.001) return;
     if (num_voices >= MAX_VOICES) {
         // steal the oldest voice
         std.mem.copyForwards(Voice, voices[0 .. MAX_VOICES - 1], voices[1..MAX_VOICES]);
@@ -414,7 +434,7 @@ pub fn update() void {
         }
         for (mix_buf[0 .. n * 2]) |*x| {
             // soft clip
-            const y = x.* * master;
+            const y = x.* * master * MIX;
             x.* = y / (1 + @abs(y));
         }
         _ = saudio.push(&mix_buf[0], @intCast(n));

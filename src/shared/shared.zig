@@ -7,6 +7,7 @@ pub const progress = @import("progress.zig");
 pub const game = @import("game.zig");
 pub const bots = @import("bots.zig");
 pub const sim = @import("sim.zig");
+pub const trainer = @import("trainer.zig");
 pub const net = struct {
     pub const wire = @import("net/wire.zig");
     pub const udp = @import("net/udp.zig");
@@ -18,6 +19,7 @@ test {
     _ = map;
     _ = game;
     _ = progress;
+    _ = trainer;
     _ = net.wire;
     _ = net.protocol;
 }

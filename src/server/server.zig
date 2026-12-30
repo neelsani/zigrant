@@ -65,6 +65,8 @@ pub const Options = struct {
     seed: u64 = 0,
     /// practice rules (instant restarts, max credits); local practice only
     practice: bool = false,
+    /// an aim-trainer session (moving dummies) at `difficulty`; local only
+    trainer: bool = false,
     /// everyone gets max credits each round (demo recording)
     rich: bool = false,
     /// many rooms, made on demand (quick play, private rooms with codes);
@@ -144,6 +146,7 @@ pub const Room = struct {
             r.g.practice = true;
             r.g.restartMatch(); // re-run round setup with practice rules
         }
+        if (s.opts.trainer) shared.trainer.setup(&r.g, s.opts.difficulty);
         for (r.g.agents[0..r.g.num_agents], 0..) |a, i| {
             r.default_names[i] = a.name_buf;
             r.default_name_lens[i] = a.name_len;

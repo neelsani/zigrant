@@ -132,6 +132,8 @@ pub const NetClient = struct {
     /// visual offset left over after a correction; decays to zero
     pred_error: Vec3 = .zero,
     rtt_ms: f32 = 0,
+    /// snapshots taken in (load testing: 64 a second when all's well)
+    snapshots_received: u64 = 0,
     /// smoothed server-side cmd buffer depth; we steer our tick rate to keep it small
     queue_depth: f32 = 2,
 
@@ -449,6 +451,7 @@ pub const NetClient = struct {
             .snapshot => {
                 if (c.state != .connected) return;
                 if (!proto.readSnapshot(&r, &c.snap)) return;
+                c.snapshots_received += 1;
                 c.last_recv_ns = now;
                 c.applySnapshot(now);
             },

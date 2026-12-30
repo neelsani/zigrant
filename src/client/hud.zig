@@ -1,5 +1,6 @@
 //! 2D HUD and menus via sokol-gl (shapes) and sokol-debugtext (text).
 const std = @import("std");
+const audio = @import("audio.zig");
 const sokol = @import("sokol");
 const sg = sokol.gfx;
 const sgl = sokol.gl;
@@ -31,6 +32,7 @@ pub const View = struct {
     ping_ms: f32,
     fps: f32 = 0,
     practice: bool = false,
+    trainer: bool = false,
     loadout: [wpn.COUNT]u8 = @splat(0),
     frame_ms: f32 = 0,
     status: []const u8,
@@ -99,6 +101,7 @@ pub const AuthLine = struct {
 /// The title screen's choices.
 pub const MenuItem = enum(u8) {
     practice,
+    trainer,
     quick,
     ranked,
     create,
@@ -109,6 +112,7 @@ pub const MenuItem = enum(u8) {
     pub fn label(i: MenuItem) []const u8 {
         return switch (i) {
             .practice => "PRACTICE",
+            .trainer => "AIM TRAINER",
             .quick => "QUICK PLAY",
             .ranked => "RANKED",
             .create => "CREATE ROOM",
@@ -119,6 +123,7 @@ pub const MenuItem = enum(u8) {
     pub fn hint(i: MenuItem) []const u8 {
         return switch (i) {
             .practice => "you and bots, offline",
+            .trainer => "moving targets, 60 s sessions",
             .quick => "online: any open match",
             .ranked => "online: rated, bots fill empty slots",
             .create => "online: a private room, share its code",
@@ -140,6 +145,11 @@ pub const RangeStats = struct {
 
 pub const UiState = struct {
     range: RangeStats = .{},
+    /// in an aim-trainer session; its best kills per difficulty
+    trainer: bool = false,
+    trainer_over: bool = false,
+    trainer_new_best: bool = false,
+    trainer_best: [3]u32 = @splat(0),
     started: bool = false,
     /// title menu: highlighted item, and the room code being typed
     menu_sel: MenuItem = .practice,
@@ -163,6 +173,8 @@ pub const UiState = struct {
     last_hp: f32 = 100,
     /// yaw = 0.07 deg per mouse count x sensitivity
     sensitivity: f32 = 0.4,
+    /// master volume before M muted it
+    unmute_to: f32 = 1,
     scoped_mult: f32 = 1.0,
     difficulty: game.Difficulty = .normal,
     /// cursor position (pixels) while the shop is open
@@ -362,7 +374,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
             keyHint(W * 0.5 - 120 * S, hint_y, "B", "SHOP", .{});
             keyHint(W * 0.5 + 100 * S, hint_y, "ENTER", "START ROUND", .{});
         } else if (g.phase != .buy) {
-            lbl(24 * S, H - 26 * S, 4.2 * TS, MUTED4, .left, "ENTER  RESTART ROUND", .{});
+            lbl(24 * S, H - 26 * S, 4.2 * TS, MUTED4, .left, "{s}", .{if (view.trainer) "ENTER  RESTART    B  SHOP (ANY GUN)" else "ENTER  RESTART ROUND"});
         }
         drawRange(&ui.range);
     } else if (!p.alive and g.phase != .match_end) {
@@ -372,7 +384,8 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         keyHint(W * 0.5, hint_y, "B", "OPEN SHOP", .{});
     }
 
-    if (ui.buy_open and g.phase == .buy) drawBuyMenu(g, p, ui);
+    if (ui.buy_open and (g.phase == .buy or view.trainer)) drawBuyMenu(g, p, ui);
+    if (view.trainer and g.phase == .round_end) drawTrainerResults(ui);
     if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g, view, ui);
 
     if (ui.paused) {
@@ -386,6 +399,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         keyHint(W * 0.5 - 130 * S, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
         keyHint(W * 0.5 + 110 * S, H * 0.42 + 150 * S, "X", "CROSSHAIR: {s}", .{crosshairs[@min(ui.crosshair, crosshairs.len - 1)].name});
         keyHint(W * 0.5, H * 0.42 + 184 * S, "O", "ENEMY HIGHLIGHT: {s}", .{highlights[@min(ui.highlight, highlights.len - 1)].name});
+        drawVolumes(W * 0.5, H * 0.42 + 222 * S);
     }
 
     // flash overlay last so it covers everything
@@ -393,6 +407,26 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         rect(0, 0, W, H, .{ 1, 1, 1, m.clamp(view_agent.blind_t / 1.2, 0, 1) });
     }
     sgl.end();
+}
+
+/// The three volume sliders (pause menu).
+fn drawVolumes(cx: f32, y0: f32) void {
+    const rows = [_]struct { name: []const u8, v: f32, keys: []const u8 }{
+        .{ .name = "MASTER", .v = audio.master, .keys = "[ ]" },
+        .{ .name = "EFFECTS", .v = audio.effects, .keys = "; '" },
+        .{ .name = "INTERFACE", .v = audio.interface, .keys = "9 0" },
+    };
+    const bar_w = 220 * S;
+    const x = cx - 80 * S;
+    for (rows, 0..) |r, i| {
+        const y = y0 + @as(f32, @floatFromInt(i)) * 28 * S;
+        lbl(x - 16 * S, y, 4.6 * TS, WHITE4, .right, "{s}", .{r.name});
+        rect(x, y + 4 * S, bar_w, 8 * S, .{ 1, 1, 1, 0.15 });
+        rect(x, y + 4 * S, bar_w * r.v, 8 * S, .{ 0.95, 0.38, 0.32, 1 });
+        lbl(x + bar_w + 14 * S, y, 4.6 * TS, WHITE4, .left, "{d:>3}%", .{@as(u32, @intFromFloat(@round(r.v * 100)))});
+        lbl(x + bar_w + 74 * S, y, 4.2 * TS, MUTED4, .left, "{s}", .{r.keys});
+    }
+    lbl(cx, y0 + 3 * 28 * S + 4 * S, 4.2 * TS, MUTED4, .center, "M  MUTE   -   SHIFT FOR 1% STEPS", .{});
 }
 
 fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
@@ -442,7 +476,7 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     const top = @max(H * 0.25 + 104 * S, @min(H * 0.44, H - 30 * S - block));
     for (lines, 0..) |l, i| text(x, top + @as(f32, @floatFromInt(i)) * 22 * S, .{ 215, 220, 228 }, "{s}", .{l});
     const bots_y = top + n * 22 * S + 10 * S;
-    text(x, bots_y, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
+    text(x, bots_y, GOLD, "Difficulty: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
     const play_y = bots_y + 46 * S;
     const my = top;
     for (std.enums.values(MenuItem), 0..) |item, i| {
@@ -810,6 +844,45 @@ fn drawQueue(g: *const game.Game) void {
     lbl(W * 0.5, y + 62 * S, 4.4 * TS, MUTED4, .center, "bots at your rank fill empty slots  -  no damage in warmup", .{});
 }
 
+/// Aim trainer: how the session went.
+fn drawTrainerResults(ui: *const UiState) void {
+    const r = &ui.range;
+    const w = 520 * S;
+    const h = 300 * S;
+    const x = W * 0.5 - w * 0.5;
+    const y = H * 0.24;
+    chamfer(x, y, w, h, 14 * S, .{ 0.03, 0.04, 0.06, 0.88 });
+    rect(x, y, w, 3 * S, .{ 0.95, 0.38, 0.32, 1 });
+    lbl(W * 0.5, y + 16 * S, 5 * TS, MUTED4, .center, "SESSION OVER  -  {s}", .{switch (ui.difficulty) {
+        .easy => "EASY",
+        .normal => "NORMAL",
+        .hard => "HARD",
+    }});
+    lbl(W * 0.5, y + 42 * S, 22 * TS, WHITE4, .center, "{d}", .{r.kills});
+    lbl(W * 0.5, y + 112 * S, 5 * TS, MUTED4, .center, "KILLS IN {d} S", .{@as(u32, @intFromFloat(shared.trainer.SESSION_TIME))});
+    const acc: u32 = if (r.shots == 0) 0 else r.hits * 100 / r.shots;
+    const hs: u32 = if (r.hits == 0) 0 else r.heads * 100 / r.hits;
+    const ttk: f32 = if (r.ttk_n == 0) 0 else r.ttk_sum / @as(f32, @floatFromInt(r.ttk_n));
+    const cols = [_]struct { name: []const u8, v: u32, unit: []const u8 }{
+        .{ .name = "ACCURACY", .v = acc, .unit = "%" },
+        .{ .name = "HEADSHOTS", .v = hs, .unit = "%" },
+        .{ .name = "AVG TTK", .v = @intFromFloat(ttk * 1000), .unit = " MS" },
+    };
+    for (cols, 0..) |c, i| {
+        const cx = x + w * (@as(f32, @floatFromInt(i)) + 0.5) / 3;
+        if (i == 2 and r.ttk_n == 0) {
+            lbl(cx, y + 150 * S, 9 * TS, WHITE4, .center, "-", .{});
+        } else lbl(cx, y + 150 * S, 9 * TS, WHITE4, .center, "{d}{s}", .{ c.v, c.unit });
+        lbl(cx, y + 186 * S, 4.4 * TS, MUTED4, .center, "{s}", .{c.name});
+    }
+    const best = ui.trainer_best[@intFromEnum(ui.difficulty)];
+    if (ui.trainer_new_best) {
+        lbl(W * 0.5, y + 220 * S, 6 * TS, GOLD4, .center, "NEW BEST", .{});
+    } else lbl(W * 0.5, y + 220 * S, 5 * TS, MUTED4, .center, "BEST {d}", .{best});
+    keyHint(W * 0.5 - 90 * S, y + h - 34 * S, "ENTER", "GO AGAIN", .{});
+    keyHint(W * 0.5 + 100 * S, y + h - 34 * S, "Q", "MENU", .{});
+}
+
 fn drawTopBar(g: *const game.Game, view: *const View) void {
     const cx = W * 0.5;
     const my = g.agents[view.me].squad;
@@ -831,7 +904,8 @@ fn drawTopBar(g: *const game.Game, view: *const View) void {
         const label: []const u8 = switch (g.phase) {
             .buy => "BUY PHASE",
             .warmup => "WARMUP",
-            .round_end => "ROUND OVER",
+            .action => if (view.trainer) "AIM TRAINER" else if (pt == .attack) "ATTACKING" else "DEFENDING",
+            .round_end => if (view.trainer) "SESSION OVER" else "ROUND OVER",
             .match_end => "MATCH OVER",
             else => if (pt == .attack) "ATTACKING" else "DEFENDING",
         };
@@ -839,7 +913,7 @@ fn drawTopBar(g: *const game.Game, view: *const View) void {
         const urgent = g.phase == .action and t < 10;
         lbl(cx, y + 20 * S, 10 * TS, if (urgent) ENEMY4 else WHITE4, .center, "{d}:{d:0>2}", .{ mins, secs });
     }
-    lbl(cx, y + h + 6 * S, 4.2 * TS, MUTED4, .center, "ROUND {d}", .{g.round});
+    if (!view.trainer) lbl(cx, y + h + 6 * S, 4.2 * TS, MUTED4, .center, "ROUND {d}", .{g.round});
 
     // scores
     const sw = 54 * S;

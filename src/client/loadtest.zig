@@ -56,7 +56,6 @@ pub fn main(init: std.process.Init) !void {
     var names: [MAX][16]u8 = undefined;
     var last_snaps: [MAX]u64 = @splat(0);
     var snaps: [MAX]u64 = @splat(0);
-    var last_tick: [MAX]u32 = @splat(0);
 
     const t_start = shared.net.udp.nowNs(io);
     var next_report: f64 = 5;
@@ -85,10 +84,7 @@ pub fn main(init: std.process.Init) !void {
             c.pump();
             const n = c.ticksDue(frame);
             for (0..n) |_| _ = c.tick(.{ .yaw = c.pred.yaw, .pitch = c.pred.pitch });
-            if (c.have_snapshot and c.world.tick != last_tick[ci]) {
-                last_tick[ci] = c.world.tick;
-                snaps[ci] += 1;
-            }
+            snaps[ci] = c.snapshots_received;
             const room = ci / per_room;
             if (ci % per_room == 0 and !have_code[room] and c.state == .connected and c.accepted.room_len > 0) {
                 @memcpy(&codes[room], c.accepted.room[0..proto.ROOM_CODE_LEN]);

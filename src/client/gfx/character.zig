@@ -41,6 +41,11 @@ pub const Rig = struct {
     n_fa_r: usize,
     n_hand_r: usize,
     upper: [gltf.MAX_NODES]bool,
+    /// the model's up, in the frames the hips and spine1 rotate in (their
+    /// parents'): the strafe twist turns about it. The skeleton's root is
+    /// rotated (exported Z-up), so this is not simply +Y for the hips.
+    up_hips: Vec3 = .up,
+    up_spine1: Vec3 = .up,
     /// descendants of each hand (fingers), for IK propagation
     hand_l_desc: [gltf.MAX_NODES]bool,
     hand_r_desc: [gltf.MAX_NODES]bool,
@@ -91,6 +96,8 @@ pub const Rig = struct {
             .hand_l_desc = @splat(false),
             .hand_r_desc = @splat(false),
         };
+        r.up_hips = upIn(&model, r.n_hips);
+        r.up_spine1 = upIn(&model, r.n_spine1);
         const spine2 = try A.node(&model, "DEF-spine.002");
         for (0..model.nodes.len) |i| {
             r.upper[i] = isDescendant(&model, i, spine2, true);
@@ -174,6 +181,31 @@ pub fn update(st: *State, a: *const game.Agent, dt: f32) void {
         target_yaw = m.clamp(a2, -1.1, 1.1);
     }
     st.hip_yaw += (target_yaw - st.hip_yaw) * (1 - @exp(-10 * dt));
+}
+
+/// Model-space up (+Y) expressed in the frame of `node`'s parent, from the
+/// rest pose: a rotation applied before the node's own (q * local) turns
+/// about this axis to turn about the model's vertical.
+fn upIn(model: *const gltf.Model, node: usize) Vec3 {
+    const par = model.nodes[node].parent;
+    if (par < 0) return .up;
+    const rest = gltf.Pose.rest(model);
+    var g: [gltf.MAX_NODES]Mat4 = undefined;
+    rest.globals(model, &g);
+    const pm = g[@intCast(par)].m;
+    // column i of the parent's matrix is its local axis i in model space;
+    // up's component along each (normalised) is up in the parent's frame
+    var v: Vec3 = .zero;
+    inline for (.{ 0, 1, 2 }, 0..) |c, k| {
+        const col = V(pm[c * 4], pm[c * 4 + 1], pm[c * 4 + 2]);
+        const comp = col.y / @max(col.len(), 1e-6);
+        switch (k) {
+            0 => v.x = comp,
+            1 => v.y = comp,
+            else => v.z = comp,
+        }
+    }
+    return v.norm();
 }
 
 fn moving_backwards(st: *const State) bool {
@@ -318,8 +350,8 @@ pub fn build(
         }
         // strafe: legs turn, torso counter-turns to keep aiming forward
         const hy = st.hip_yaw;
-        p.local[rig.n_hips].r = gltf.Quat.axisAngle(.up, -hy).mul(p.local[rig.n_hips].r);
-        p.local[rig.n_spine1].r = gltf.Quat.axisAngle(.up, hy).mul(p.local[rig.n_spine1].r);
+        p.local[rig.n_hips].r = gltf.Quat.axisAngle(rig.up_hips, -hy).mul(p.local[rig.n_hips].r);
+        p.local[rig.n_spine1].r = gltf.Quat.axisAngle(rig.up_spine1, hy).mul(p.local[rig.n_spine1].r);
         // hit reaction: the chest gives with the bullet, then recovers
         if (st.flinch > 0) {
             const f = st.flinch * st.flinch * (3 - 2 * st.flinch); // ease out
