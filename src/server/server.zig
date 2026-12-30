@@ -1088,3 +1088,76 @@ const ThreadLocalServer = struct {
         }
     }
 };
+
+test "ranked: a seat survives a drop, the player gets it back, and leaving still counts" {
+    if (udp.is_web) return error.SkipZigTest;
+    const expect = std.testing.expect;
+    const expectEqual = std.testing.expectEqual;
+    // the accounts' key thread runs for the life of the process (as on a
+    // real server), so its I/O must too: never freed
+    const threaded = try std.heap.page_allocator.create(std.Io.Threaded);
+    threaded.* = .init(std.heap.page_allocator, .{});
+    const io = threaded.io();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const s = try std.testing.allocator.create(Server);
+    defer std.testing.allocator.destroy(s);
+    try s.init(io, .{ .port = 0, .local_only = true, .lobby = true, .data_dir = dir, .seed = 1, .no_udp = true });
+    defer s.deinit();
+
+    // a signed-in player on a WebSocket connection (as after a real sign-in)
+    const peer: Peer = .{ .ws = 0x101 };
+    const p = try s.accts.?.acquire(.{ .sub = "test-sub", .name = "Tess" });
+    s.signed_in[peer.ws & 0xff] = .{ .conn = peer.ws, .player = p };
+    const req: proto.Connect = .{ .nonce = 1, .name = "Tess", .autopilot = false, .request = .ranked };
+
+    // signed out: turned away
+    try std.testing.expectError(error.SignIn, s.rankedPlace(.{ .ws = 0x102 }));
+
+    // queue, then the match starts
+    const place = try s.rankedPlace(peer);
+    try expect(place.seat == null);
+    const room = place.room;
+    try expect(room.queueing());
+    const c = room.join(peer, req, null).?;
+    try expectEqual(@as(u32, 2), p.refs); // sign-in + seat
+    room.startRanked();
+    const agent = c.agent;
+    try expect(room.seats[agent] == p);
+    try std.testing.expectEqualStrings("Tess", room.g.agents[agent].name());
+
+    // drops mid-match: a bot plays the seat, under their name
+    room.dropClient(c);
+    try expectEqual(game.Controller.bot, room.g.agents[agent].controller);
+    try std.testing.expectEqualStrings("Tess", room.g.agents[agent].name());
+    try expect(room.seats[agent] == p);
+
+    // comes back: the same room and seat
+    const back = try s.rankedPlace(peer);
+    try expect(back.room == room);
+    try expectEqual(@as(?u8, agent), back.seat);
+    const c2 = room.join(peer, req, back.seat).?;
+    try expectEqual(agent, c2.agent);
+    try expectEqual(game.Controller.human, room.g.agents[agent].controller);
+    try expectEqual(@as(u32, 2), p.refs);
+
+    // leaves for good, and their team loses: it still counts for them
+    room.dropClient(c2);
+    const sq = room.g.agents[agent].squad;
+    room.g.score[~sq] = game.ROUNDS_TO_WIN;
+    room.g.phase = .match_end;
+    s.recordMatch(room);
+    try expectEqual(@as(u32, 1), p.matches);
+    try expectEqual(@as(u32, 1), p.ranked_matches);
+    try expectEqual(@as(u32, 0), p.wins);
+    try expect(p.mmr < progress.START_MMR);
+
+    // the next queue gives the empty seat up (the record's last reference
+    // is the sign-in's)
+    room.openQueue(udp.nowNs(io));
+    try expect(room.seats[agent] == null);
+    try expectEqual(@as(u32, 1), p.refs);
+    s.signOut(peer.ws);
+}

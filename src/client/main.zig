@@ -1404,6 +1404,8 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
     if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
+    // screenshots of the pause menu
+    if (getenv("ZIGRANT_DEBUG_PAUSE") != null) state.ui.paused = true;
     if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
         // screenshot aid: buy the named weapon and hold aim
