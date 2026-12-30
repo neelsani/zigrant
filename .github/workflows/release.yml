@@ -1,0 +1,93 @@
+name: release
+
+# This repository is a read-only mirror of git.neels.dev/neelsani/zigrant,
+# whose CI (.forgejo/workflows/ci.yaml) builds and tests on Linux runners.
+# GitHub has macOS runners, so the macOS binaries are built here. Each push
+# to main replaces the single `latest` release with binaries for every
+# platform; the git.neels.dev release downloads the macOS ones from it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest # Apple silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      # the package's checkPhase runs zig build test
+      - name: build and test
+        run: nix build --print-build-logs
+      - name: collect
+        run: |
+          mkdir dist
+          cp result/bin/zigrant dist/zigrant-macos-arm64
+          cp result/bin/zigrant-server dist/zigrant-server-macos-arm64
+          chmod 755 dist/*
+          otool -L dist/zigrant-macos-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/
+
+  linux-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: build and test
+        run: nix build --print-build-logs .#zigrant .#windows .#portable
+      - name: collect
+        run: |
+          nix build .#windows -o result-windows
+          nix build .#portable -o result-portable
+          mkdir dist
+          cp result-windows/bin/zigrant.exe dist/zigrant-windows-x86_64.exe
+          cp result-windows/bin/zigrant-server.exe dist/zigrant-server-windows-x86_64.exe
+          cp result-portable/zigrant/zigrant dist/zigrant-linux-x86_64
+          cp result-portable/zigrant/zigrant-server dist/zigrant-server-linux-x86_64
+          chmod 755 dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-windows
+          path: dist/
+
+  release:
+    needs: [macos, linux-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: publish latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum zigrant-* > SHA256SUMS)
+          ls -l dist
+          gh release delete latest --cleanup-tag --yes || true
+          cat > notes.md <<EOF
+          Zigrant built from ${GITHUB_SHA}. The canonical repository is
+          https://git.neels.dev/neelsani/zigrant; this is a mirror.
+
+          Download the binary for your system and run it; everything it needs
+          is inside. \`zigrant\` is the game, \`zigrant-server\` the dedicated server.
+
+          - Windows: \`zigrant-windows-x86_64.exe\`
+          - Linux (x86_64, glibc 2.36+, X11 or XWayland, OpenGL 4.1, PulseAudio or PipeWire): \`chmod +x zigrant-linux-x86_64\`
+          - macOS (Apple silicon): \`chmod +x zigrant-macos-arm64\`, then
+            \`xattr -d com.apple.quarantine zigrant-macos-arm64\` (it is not notarized)
+          EOF
+          gh release create latest dist/* --target "$GITHUB_SHA" \
+            --title latest --prerelease --notes-file notes.md

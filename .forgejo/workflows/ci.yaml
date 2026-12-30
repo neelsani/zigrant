@@ -3,9 +3,9 @@ name: ci
 # Every push and pull request: the Linux client and server build in the Nix
 # sandbox and `zig build test` runs (unit tests plus client/server over
 # loopback UDP), the Windows build cross-compiles, and the portable Linux
-# tarball is assembled. On main, one release, `latest`, is replaced with the
-# Linux and Windows archives. (The runners are Linux, so macOS isn't built
-# here: on a Mac, `nix build` builds it natively.)
+# binaries are collected. On main, one release, `latest`, is replaced with
+# the Windows and Linux binaries plus the macOS ones built by the GitHub
+# mirror (the runners here are Linux).
 on:
   # Branches only: the release job recreates the `latest` tag, which must not
   # start another run.
@@ -38,20 +38,18 @@ jobs:
           .#zigrant .#windows .#portable
       - name: package
         shell: bash
-        # The job container is minimal (no tar or zip), so the packaging runs
-        # in a nix shell.
+        # Bare binaries (assets are embedded, so each is a single file). The
+        # job container is minimal, so this runs in a nix shell.
         run: |
           nix build .#windows -o result-windows
           nix build .#portable -o result-portable
-          nix shell nixpkgs#coreutils nixpkgs#gnutar nixpkgs#gzip nixpkgs#zip -c bash -euo pipefail -c '
-            mkdir -p dist stage/zigrant-windows
-            cp result-windows/bin/*.exe stage/zigrant-windows/
-            cp -rL result-portable/zigrant stage/zigrant-linux-x86_64
-            chmod -R u+w stage
-            for d in stage/*; do cp README.md CREDITS.md "$d/"; done
-            (cd stage && zip -qr ../dist/zigrant-windows-x86_64.zip zigrant-windows)
-            tar -C stage -czf dist/zigrant-linux-x86_64.tar.gz zigrant-linux-x86_64
-            (cd dist && sha256sum * > SHA256SUMS)
+          nix shell nixpkgs#coreutils -c bash -euo pipefail -c '
+            mkdir -p dist
+            cp result-windows/bin/zigrant.exe dist/zigrant-windows-x86_64.exe
+            cp result-windows/bin/zigrant-server.exe dist/zigrant-server-windows-x86_64.exe
+            cp result-portable/zigrant/zigrant dist/zigrant-linux-x86_64
+            cp result-portable/zigrant/zigrant-server dist/zigrant-server-linux-x86_64
+            chmod 755 dist/*
             ls -l dist
           '
       - uses: actions/upload-artifact@v3
@@ -70,6 +68,31 @@ jobs:
         with:
           name: zigrant
           path: dist
+      # The macOS binaries come from the GitHub mirror, whose workflow
+      # (.github/workflows/release.yml) builds them on a macOS runner for the
+      # same commit; wait for that, but publish without them if it never comes.
+      - name: fetch macOS build from the GitHub mirror
+        shell: bash
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          nix shell nixpkgs#coreutils nixpkgs#curl nixpkgs#jq -c bash -euo pipefail -c '
+            gh=https://api.github.com/repos/neelsani/zigrant/releases/tags/latest
+            for i in $(seq 1 60); do
+              rel=$(curl -fsS "$gh" || true)
+              if [ -n "$rel" ] && [ "$(echo "$rel" | jq -r .target_commitish)" = "$SHA" ]; then
+                for name in zigrant-macos-arm64 zigrant-server-macos-arm64; do
+                  url=$(echo "$rel" | jq -r --arg n "$name" ".assets[] | select(.name == \$n) | .browser_download_url")
+                  [ -n "$url" ] && curl -fsSL "$url" -o "dist/$name"
+                done
+                ls -l dist
+                exit 0
+              fi
+              echo "waiting for the GitHub macOS build of $SHA ($i/60)"
+              sleep 30
+            done
+            echo "no macOS build for $SHA; publishing without it"
+          '
       - name: publish latest release
         shell: bash
         env:
@@ -79,6 +102,8 @@ jobs:
         run: |
           nix shell nixpkgs#coreutils nixpkgs#curl nixpkgs#jq -c bash -euo pipefail -c '
             api() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
+
+            (cd dist && sha256sum zigrant-* > SHA256SUMS)
 
             # Drop the previous release and its tag so only one ever exists.
             api -X DELETE "$API/releases/tags/latest" || true
@@ -90,7 +115,7 @@ jobs:
                 target_commitish: \$sha,
                 name: \"latest\",
                 prerelease: true,
-                body: \"Zigrant built from \(\$sha).\n\nWindows: unzip and run zigrant.exe.\nLinux (x86_64, glibc 2.36+, X11/XWayland, GL 4.1, PulseAudio or PipeWire): untar and run ./zigrant.\nmacOS: build from source with nix build (or zig build -Doptimize=ReleaseFast).\nzigrant-server is the dedicated server.\"
+                body: \"Zigrant built from \(\$sha).\n\nDownload the binary for your system and run it; everything it needs is inside. zigrant is the game, zigrant-server the dedicated server.\n\n- Windows: zigrant-windows-x86_64.exe\n- Linux (x86_64, glibc 2.36+, X11 or XWayland, OpenGL 4.1, PulseAudio or PipeWire): chmod +x zigrant-linux-x86_64\n- macOS (Apple silicon): chmod +x zigrant-macos-arm64, then xattr -d com.apple.quarantine zigrant-macos-arm64 (it is not notarized)\"
               }")" | jq -r .id)
 
             for file in dist/*; do

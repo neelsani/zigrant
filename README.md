@@ -31,9 +31,12 @@ character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
 
 ## Playing
 
-Grab a build from the [latest release](https://git.neels.dev/neelsani/zigrant/releases/tag/latest)
-(Windows and Linux), or [build it](#building) yourself; on a Mac that's one
-`nix build`.
+Grab the binary for your system from the
+[latest release](https://git.neels.dev/neelsani/zigrant/releases/tag/latest):
+Windows, Linux (x86_64) or macOS (Apple silicon). It's a single file with
+everything inside. On macOS and Linux, `chmod +x` it first; macOS will also
+want `xattr -d com.apple.quarantine` on it, since it isn't notarized. Or
+[build it](#building) yourself.
 
 ```sh
 ./zigrant                        # title screen; click to play against bots
@@ -124,7 +127,12 @@ Graphics go through Metal on macOS, Direct3D 11 on Windows and OpenGL 4.1 on
 Linux. One set of GLSL shaders is compiled for all three at build time.
 
 CI runs on every push (`.forgejo/workflows/ci.yaml`) and replaces the `latest`
-release with fresh Windows and Linux builds whenever `main` changes.
+release whenever `main` changes. The macOS binary is built on GitHub's macOS
+runners by the mirror (`.github/workflows/release.yml`).
+
+The canonical repository is <https://git.neels.dev/neelsani/zigrant>.
+<https://github.com/neelsani/zigrant> is a read-only mirror, so send issues
+and patches to git.neels.dev.
 
 ## How it works
 
