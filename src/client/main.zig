@@ -594,10 +594,12 @@ export fn frame() void {
     // browser: the practice server runs in this page, ticked from here
     if (state.mode == .practice) state.local.pump();
     // browser: Esc releases the mouse before the game sees the key, so
-    // losing the pointer lock mid-game pauses
+    // losing the pointer lock mid-game pauses (but not when the game let go
+    // of it itself, for the shop or the collection screen)
     if (is_web) {
         const locked = sapp.mouseLocked();
-        if (web_was_locked and !locked and state.ui.started and !state.ui.paused and !state.autopilot) {
+        const menu = state.ui.buy_open or state.ui.collection_open;
+        if (web_was_locked and !locked and !menu and state.ui.started and !state.ui.paused and !state.autopilot) {
             state.ui.paused = true;
             state.keys = @splat(false);
             state.mouse_l = false;
