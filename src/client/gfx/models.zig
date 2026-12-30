@@ -26,9 +26,38 @@ pub const GunInfo = struct {
     support: Vec3,
     /// hold offset from the chest (third person)
     two_handed_pistol: bool,
+    /// gun-space point you look through when aiming (sight centre)
+    sight: Vec3 = V(0, 0.058, 0),
+    /// how far in front of the eye the sight sits when aimed (m)
+    sight_dist: f32 = 0.2,
 };
 
 pub fn gunInfo(id: wpn.WeaponId) GunInfo {
+    var gi = gunInfoBase(id);
+    gi.sight = switch (wpn.get(id).model) {
+        .pistol, .machine_pistol, .long_pistol => V(0, 0.058, 0.03),
+        .revolver => V(0, 0.07, 0.04),
+        .pocket_shotgun => V(0, 0.046, 0.0),
+        .smg_compact, .smg => V(0, 0.103, -0.04),
+        .burst_rifle => V(0, 0.115, -0.03),
+        .rifle, .rifle_supp => V(0, 0.132, 0.0),
+        .marksman => V(0, 0.13, 0.05),
+        .lmg_light, .lmg_heavy => V(0, 0.124, -0.02),
+        .pump, .auto_shotgun => V(0, 0.085, 0.0),
+        .sniper_light, .sniper_double, .sniper_heavy => V(0, 0.125, 0.06),
+        .knife => V(0, 0.0, 0),
+    };
+    gi.sight_dist = switch (wpn.get(id).model) {
+        .rifle, .rifle_supp, .burst_rifle => 0.17,
+        .smg_compact, .smg => 0.18,
+        .lmg_light, .lmg_heavy => 0.2,
+        .marksman => 0.12,
+        else => 0.24,
+    };
+    return gi;
+}
+
+fn gunInfoBase(id: wpn.WeaponId) GunInfo {
     const P = struct {
         fn pistol(len: f32) GunInfo {
             return .{ .muzzle = V(0, 0.038, -len), .support = V(-0.012, -0.045, 0.005), .two_handed_pistol = true };

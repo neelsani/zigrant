@@ -49,6 +49,8 @@ pub const UiState = struct {
     /// cursor position (pixels) while the shop is open
     mouse_x: f32 = -1,
     mouse_y: f32 = -1,
+    /// aim-down-sights blend for the edge vignette
+    ads_k: f32 = 0,
 };
 
 const vf = @import("vfont.zig");
@@ -161,6 +163,13 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     // full screen overlays first
     if (inSmoke(g, view_agent.eye())) rect(0, 0, W, H, .{ 0.45, 0.42, 0.55, 0.92 });
     if (view_agent.scoped and wpn.get(view_agent.weapon()).hasScope() and view_agent.alive) drawScope();
+    {
+        // aimed (non-scope) sights: darken and soften the screen edges
+        const vw = wpn.get(view_agent.weapon());
+        const want: f32 = if (view_agent.alive and view_agent.scoped and vw.aimable() and !vw.hasScope()) 1 else 0;
+        ui.ads_k = m.approach(ui.ads_k, want, dt * 7);
+        if (ui.ads_k > 0.01) drawAdsVignette(ui.ads_k);
+    }
     if (ui.damage_t > 0) {
         // soft red vignette from the edges
         const a = m.clamp(ui.damage_t, 0, 1) * 0.45;
@@ -301,6 +310,23 @@ fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {
         rect(cx - d - s, cy + d, s, s, hc);
         rect(cx + d, cy + d, s, s, hc);
     }
+}
+
+fn drawAdsVignette(k: f32) void {
+    // radial-ish falloff from stacked edge gradients; clear centre
+    const a = 0.55 * k;
+    const edge = [4]f32{ 0.01, 0.015, 0.02, a };
+    const clear = [4]f32{ 0.01, 0.015, 0.02, 0 };
+    const ex = W * 0.2;
+    const ey = H * 0.18;
+    rectH(0, 0, ex, H, edge, clear);
+    rectH(W - ex, 0, ex, H, clear, edge);
+    rectV(0, 0, W, ey, edge, clear);
+    rectV(0, H - ey, W, ey, clear, edge);
+    // second, tighter layer for a soft corner build-up
+    const e2 = [4]f32{ 0.01, 0.015, 0.02, a * 0.6 };
+    rectH(0, 0, ex * 0.45, H, e2, clear);
+    rectH(W - ex * 0.45, 0, ex * 0.45, H, clear, e2);
 }
 
 fn drawScope() void {

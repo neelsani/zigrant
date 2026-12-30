@@ -57,6 +57,7 @@ const state = struct {
     var perf: bool = false;
     var debug_input: bool = false;
     var sens_from_cli: bool = false;
+    var debug_ads: bool = false;
     var renderer_ready = false;
     /// placeholder world for the title screen
     var title_world: game.Game = undefined;
@@ -458,13 +459,14 @@ fn buildCmd() game.Cmd {
     if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
 
     const shop_open = state.ui.buy_open and g.phase == .buy;
-    if (shop_open) {
+    if (shop_open or (state.debug_ads and state.pending_buy != null and g.phase == .buy)) {
         cmd.buy = state.pending_buy;
         state.pending_buy = null;
-    } else {
+    }
+    if (!shop_open) {
         // trackpad-friendly alternatives: J fires, K aims/scopes
         cmd.fire = state.mouse_l or state.fire_latch or key(.J);
-        cmd.scope = state.mouse_r or key(.K);
+        cmd.scope = state.mouse_r or key(.K) or state.debug_ads;
         if (keyPressed(._1)) cmd.switch_slot = .primary;
         if (keyPressed(._2)) cmd.switch_slot = .secondary;
         if (keyPressed(._3)) cmd.switch_slot = .melee;
@@ -836,6 +838,13 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
     if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
+    if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
+        // screenshot aid: buy the named weapon and hold aim
+        state.debug_ads = true;
+        for (wpn.shop, 0..) |it, si| {
+            if (it == .weapon and std.mem.eql(u8, @tagName(it.weapon), std.mem.span(v))) state.pending_buy = @intCast(si);
+        }
+    }
 
     sapp.run(.{
         .init_cb = init,

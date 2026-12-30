@@ -105,6 +105,10 @@ var skin_verts: [game.MAX_AGENTS * 9000]mesh.Vertex = undefined;
 var rig_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 var dyn_idx: [320_000]u32 = undefined;
 
+fn lerp(a: f32, b: f32, t: f32) f32 {
+    return a + (b - a) * t;
+}
+
 pub const Renderer = struct {
     zero_one: bool = false,
     origin_tl: bool = false,
@@ -160,6 +164,9 @@ pub const Renderer = struct {
     fwd: Vec3 = .{ .z = -1 },
     fs: shd.FsParams = std.mem.zeroes(shd.FsParams),
     time: f32 = 0,
+    frame_dt: f32 = 0,
+    /// aim-down-sights blend for the first-person gun (0 hip .. 1 aimed)
+    ads_k: f32 = 0,
 
     pub fn init(r: *Renderer, map: *const mapmod.Map) void {
         const backend = sg.queryBackend();
@@ -392,6 +399,7 @@ pub const Renderer = struct {
     /// Advance effects; call once per frame before render().
     pub fn prepare(r: *Renderer, view: View, dt: f32) void {
         r.time = view.time;
+        r.frame_dt = dt;
         var i: usize = 0;
         while (i < r.num_tracers) {
             r.tracers[i].t -= dt;
@@ -823,19 +831,31 @@ pub const Renderer = struct {
         const kick = if (a.muzzle_t > 0) @as(f32, 0.035) else 0;
         const bob_x = @sin(view.bob) * 0.01;
         const bob_y = @abs(@cos(view.bob)) * 0.01;
-        const ads = a.scoped;
+        // aim-down-sights blend: ~0.15 s in, a little faster out
+        const want: f32 = if (a.scoped and w.aimable()) 1 else 0;
+        const rate: f32 = if (want > r.ads_k) 7 else 9;
+        r.ads_k = m.approach(r.ads_k, want, r.frame_dt * rate);
+        const k = r.ads_k * r.ads_k * (3 - 2 * r.ads_k); // smoothstep
         const pistol = w.slot != .primary;
-        const side: f32 = if (ads) 0.0 else if (pistol) 0.13 else 0.15;
-        const down: f32 = if (ads) -0.105 else if (pistol) -0.15 else -0.165;
-        const ahead: f32 = if (pistol) 0.46 else 0.38;
+        const gi = models.gunInfo(a.weapon());
+        // hip position
+        const hip_side: f32 = if (pistol) 0.13 else 0.15;
+        const hip_down: f32 = if (pistol) -0.15 else -0.165;
+        const hip_ahead: f32 = if (pistol) 0.46 else 0.38;
+        // aimed: the sight centre sits on the view axis `sight_dist` ahead
+        // (gun space faces -Z, so sight.z > 0 is toward the eye)
+        const ads_side: f32 = -gi.sight.x;
+        const ads_down: f32 = -gi.sight.y;
+        const ads_ahead: f32 = gi.sight_dist + gi.sight.z;
+        const sway = 1 - k * 0.85; // steadier when aimed
         const pos = view.eye
-            .add(right.scale(side + bob_x))
-            .add(up.scale(down - drop + bob_y))
-            .add(fwd.scale(ahead - kick));
+            .add(right.scale(lerp(hip_side, ads_side, k) + bob_x * sway))
+            .add(up.scale(lerp(hip_down, ads_down, k) - drop + bob_y * sway))
+            .add(fwd.scale(lerp(hip_ahead, ads_ahead, k) - kick * (1 - k * 0.6)));
         const frame = Mat4.basis(right, up, fwd.scale(-1), pos)
-            .mul(Mat4.rotX(kick * 2.5 - drop * 1.5))
+            .mul(Mat4.rotX(kick * 2.5 * (1 - k * 0.7) - drop * 1.5))
             .mul(Mat4.rotZ(tilt))
-            .mul(Mat4.rotY(if (ads) @as(f32, 0) else -0.04));
+            .mul(Mat4.rotY(-0.04 * (1 - k)));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
         const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent);
         r.muzzles[view.viewer.?] = muzzle;
