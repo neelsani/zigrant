@@ -170,8 +170,16 @@ pub const Accounts = struct {
 
     /// `a` must stay at a fixed address (the key thread uses it).
     pub fn init(a: *Accounts, io: Io, gpa: std.mem.Allocator, data_dir: []const u8) !void {
-        try Io.Dir.cwd().createDirPath(io, data_dir);
-        a.* = .{ .io = io, .gpa = gpa, .dir = try Io.Dir.cwd().openDir(io, data_dir, .{}) };
+        // open first: the directory may be a symlink (systemd's DynamicUser
+        // makes /var/lib/<name> one), which createDirPath refuses
+        const dir = Io.Dir.cwd().openDir(io, data_dir, .{}) catch |err| switch (err) {
+            error.FileNotFound => blk: {
+                try Io.Dir.cwd().createDirPath(io, data_dir);
+                break :blk try Io.Dir.cwd().openDir(io, data_dir, .{});
+            },
+            else => return err,
+        };
+        a.* = .{ .io = io, .gpa = gpa, .dir = dir };
         try a.dir.createDirPath(io, "players");
         const t = try std.Thread.spawn(.{}, keyLoop, .{a});
         t.detach();
