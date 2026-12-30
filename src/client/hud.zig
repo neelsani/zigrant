@@ -55,6 +55,8 @@ pub const UiState = struct {
     ads_k: f32 = 0,
     /// index into `crosshairs`
     crosshair: u8 = 0,
+    /// index into `highlights` (enemy outline colour)
+    highlight: u8 = 0,
     /// kill banner
     banner_t: f32 = 0,
     banner_n: u32 = 0,
@@ -253,6 +255,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO QUIT", .{});
         keyHint(W * 0.5 - 130 * S, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
         keyHint(W * 0.5 + 110 * S, H * 0.42 + 150 * S, "X", "CROSSHAIR: {s}", .{crosshairs[@min(ui.crosshair, crosshairs.len - 1)].name});
+        keyHint(W * 0.5, H * 0.42 + 184 * S, "O", "ENEMY HIGHLIGHT: {s}", .{highlights[@min(ui.highlight, highlights.len - 1)].name});
     }
 
     // flash overlay last so it covers everything
@@ -326,6 +329,16 @@ pub const Crosshair = struct {
     thick: f32 = 2,
     outline: f32 = 1,
     outline_alpha: f32 = 0.9,
+};
+
+/// Enemy outline colours: red by default, with yellow (red-green colour
+/// blindness) and purple (blue-yellow) as accessibility options.
+pub const Highlight = struct { name: []const u8, color: [4]f32 };
+pub const highlights = [_]Highlight{
+    .{ .name = "RED", .color = .{ 1.0, 0.03, 0.03, 1 } },
+    .{ .name = "YELLOW", .color = .{ 0.95, 0.8, 0.02, 1 } },
+    .{ .name = "PURPLE", .color = .{ 0.62, 0.08, 1.0, 1 } },
+    .{ .name = "OFF", .color = .{ 0, 0, 0, 0 } },
 };
 
 pub const crosshairs = [_]Crosshair{
@@ -810,6 +823,35 @@ fn drawKillBanner(ui: *const UiState) void {
         sgl.v2f(x + dd, cy);
         sgl.v2f(x, cy + dd);
         sgl.v2f(x - dd, cy);
+        // headshot kill: a red X across the newest diamond
+        if (lit and i + 1 == n and ui.banner_head) {
+            const xr = dd * 0.75;
+            const t = 2.2 * S;
+            const red = [4]f32{ 1, 0.22, 0.2, a };
+            sgl.end();
+            sgl.beginTriangles();
+            for ([_]f32{ 1, -1 }) |sx| {
+                // a thin quad from (-xr, -sx*xr) to (xr, sx*xr)
+                const ax = x - xr;
+                const ay = cy - sx * xr;
+                const bx = x + xr;
+                const by = cy + sx * xr;
+                const nx = -(by - ay);
+                const ny = bx - ax;
+                const l = @sqrt(nx * nx + ny * ny);
+                const ox = nx / l * t;
+                const oy = ny / l * t;
+                sgl.c4f(red[0], red[1], red[2], red[3]);
+                sgl.v2f(ax + ox, ay + oy);
+                sgl.v2f(bx + ox, by + oy);
+                sgl.v2f(bx - ox, by - oy);
+                sgl.v2f(ax + ox, ay + oy);
+                sgl.v2f(bx - ox, by - oy);
+                sgl.v2f(ax - ox, ay - oy);
+            }
+            sgl.end();
+            sgl.beginQuads();
+        }
     }
     const label: []const u8 = switch (n) {
         1 => if (ui.banner_head) "HEADSHOT" else "ELIMINATED",

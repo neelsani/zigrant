@@ -397,3 +397,42 @@ void main() {
 @end
 
 @program sky vs_sky fs_sky
+
+// ===========================================================================
+// enemy outline: the body drawn again, back faces only, pushed out along
+// the normals by a fixed number of pixels and filled flat. The real body
+// covers the inside, so a thin rim is left; depth-tested, so never through
+// walls.
+
+@vs vs_outline
+layout(binding = 0) uniform outline_vs_params {
+    mat4 vp;
+    vec4 px; // xy: outline width in clip units (2 * pixels / size)
+};
+
+in vec3 position;
+in vec3 normal;
+
+void main() {
+    vec4 c = vp * vec4(position, 1.0);
+    vec2 d = (vp * vec4(normal, 0.0)).xy;
+    float l = length(d);
+    d = l > 1e-5 ? d / l : vec2(0.0);
+    c.xy += d * px.xy * c.w;
+    gl_Position = c;
+}
+@end
+
+@fs fs_outline
+layout(binding = 1) uniform outline_fs_params {
+    vec4 outline_col;
+};
+
+out vec4 frag_color;
+
+void main() {
+    frag_color = outline_col;
+}
+@end
+
+@program outline vs_outline fs_outline

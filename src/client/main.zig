@@ -311,12 +311,13 @@ fn loadSettings() void {
         if (std.mem.eql(u8, k, "sens")) state.ui.sensitivity = m.clamp(x, 0.01, 10);
         if (std.mem.eql(u8, k, "scoped")) state.ui.scoped_mult = m.clamp(x, 0.01, 3);
         if (std.mem.eql(u8, k, "crosshair")) state.ui.crosshair = @intFromFloat(m.clamp(x, 0, hud.crosshairs.len - 1));
+        if (std.mem.eql(u8, k, "highlight")) state.ui.highlight = @intFromFloat(m.clamp(x, 0, hud.highlights.len - 1));
     }
 }
 
 fn saveSettings() void {
     var buf: [2048]u8 = undefined;
-    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair }) catch return).len;
+    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\nhighlight {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair, state.ui.highlight }) catch return).len;
     for (std.enums.values(wpn.WeaponId)) |wid| {
         const si = state.loadout[@intFromEnum(wid)];
         if (si == 0) continue;
@@ -445,6 +446,11 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
             .impact => if (!(mine and predicted_self)) state.r.addSparks(e.pos, e.normal, 5, .{ 0.9, 0.85, 0.6 }, rnd),
             .hit => {
                 state.r.addSparks(e.pos, .up, 7, .{ 0.85, 0.1, 0.1 }, rnd);
+                if (e.head) {
+                    // headshot: a bright burst off the helmet, seen by everyone
+                    state.r.addSparks(e.pos, .up, 14, .{ 1.0, 0.92, 0.7 }, rnd);
+                    state.r.addLight(e.pos, .{ 6, 5, 3.5 }, 2.5);
+                }
                 if (mine) {
                     state.ui.hitmarker_t = 0.15;
                     state.ui.hitmarker_head = e.head;
@@ -656,6 +662,10 @@ export fn frame() void {
             ui.crosshair = @intCast((ui.crosshair + 1) % hud.crosshairs.len);
             changed = true;
         }
+        if (keyPressed(.O)) {
+            ui.highlight = @intCast((ui.highlight + 1) % hud.highlights.len);
+            changed = true;
+        }
         if (changed) saveSettings();
         if (keyPressed(.Q)) sapp.requestQuit();
     }
@@ -802,6 +812,7 @@ export fn frame() void {
             .bob = state.bob,
             .inspect = if (state.spectate == state.net.agent and state.inspect_len > 0) 1 - state.inspect_t / state.inspect_len else 0,
             .inspect_flourish = skins.get(va.skins[@intFromEnum(va.weapon())]).flourish,
+            .outline_color = hud.highlights[@min(state.ui.highlight, hud.highlights.len - 1)].color,
             .my_team = my_team,
             .time = state.time,
         };

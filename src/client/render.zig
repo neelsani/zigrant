@@ -120,6 +120,9 @@ pub const Renderer = struct {
     pip_add: sg.Pipeline = .{},
     pip_shadow: sg.Pipeline = .{},
     pip_sky: sg.Pipeline = .{},
+    pip_outline: sg.Pipeline = .{},
+    /// skin slots holding a living enemy (drawn with an outline)
+    skin_outline: [game.MAX_AGENTS]bool = @splat(false),
     pip_down: sg.Pipeline = .{},
     pip_up: sg.Pipeline = .{},
     pip_comp: sg.Pipeline = .{},
@@ -195,6 +198,25 @@ pub const Renderer = struct {
             .label = "world",
         });
         r.pip_view = r.pip_world;
+
+        // enemy outline (inverted hull, see world.glsl)
+        {
+            var ol: sg.VertexLayoutState = .{};
+            ol.buffers[0].stride = @sizeOf(mesh.Vertex);
+            ol.attrs[shd.ATTR_outline_position] = .{ .format = .FLOAT3, .offset = @offsetOf(mesh.Vertex, "pos") };
+            ol.attrs[shd.ATTR_outline_normal] = .{ .format = .FLOAT3, .offset = @offsetOf(mesh.Vertex, "nrm") };
+            r.pip_outline = sg.makePipeline(.{
+                .shader = sg.makeShader(shd.outlineShaderDesc(backend)),
+                .layout = ol,
+                .index_type = .UINT32,
+                .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = false },
+                .colors = hdr_colors,
+                .cull_mode = .FRONT,
+                .face_winding = .CCW,
+                .sample_count = MSAA,
+                .label = "outline",
+            });
+        }
 
         var alpha_colors = hdr_colors;
         alpha_colors[0].blend = .{
@@ -395,6 +417,8 @@ pub const Renderer = struct {
         bob: f32,
         my_team: game.Team,
         time: f32,
+        /// enemy highlight colour (alpha 0 = off)
+        outline_color: [4]f32 = .{ 1, 0.03, 0.03, 1 },
         /// gun inspect progress 0..1 (0 = not inspecting)
         inspect: f32 = 0,
         inspect_flourish: bool = false,
@@ -457,6 +481,32 @@ pub const Renderer = struct {
         sg.applyUniforms(shd.UB_fs_params, sg.asRange(&r.fs));
     }
 
+    /// Thin outline around every visible living enemy, in the player's
+    /// chosen highlight colour.
+    fn drawOutlines(r: *Renderer, view: View) void {
+        const rig = r.rig orelse return;
+        if (view.outline_color[3] <= 0) return;
+        sg.applyPipeline(r.pip_outline);
+        var bind: sg.Bindings = .{};
+        bind.vertex_buffers[0] = r.skin_vbuf;
+        bind.index_buffer = r.skin_ibuf;
+        sg.applyBindings(bind);
+        // ~2.5 px at 1080p, scaled with resolution
+        const w_px = @max(1.5, 2.5 * @as(f32, @floatFromInt(r.rt.h)) / 1080.0);
+        const vs: shd.OutlineVsParams = .{
+            .vp = r.vp,
+            .px = .{ .x = 2 * w_px / @as(f32, @floatFromInt(r.rt.w)), .y = 2 * w_px / @as(f32, @floatFromInt(r.rt.h)) },
+        };
+        sg.applyUniforms(shd.UB_outline_vs_params, sg.asRange(&vs));
+        const c = view.outline_color;
+        const fs: shd.OutlineFsParams = .{ .outline_col = .{ .x = c[0], .y = c[1], .z = c[2], .w = 1 } };
+        sg.applyUniforms(shd.UB_outline_fs_params, sg.asRange(&fs));
+        const slots = r.skin_count / rig.nidx;
+        for (r.skin_outline[0..slots], 0..) |on, slot| {
+            if (on) sg.draw(@intCast(slot * rig.nidx), @intCast(rig.nidx), 1);
+        }
+    }
+
     fn bindMesh(r: *Renderer, vb: sg.Buffer, ib: sg.Buffer, with_shadow: bool) void {
         var bind: sg.Bindings = .{};
         bind.vertex_buffers[0] = vb;
@@ -471,7 +521,7 @@ pub const Renderer = struct {
         sg.applyBindings(bind);
     }
 
-    fn addLight(r: *Renderer, p: Vec3, c: [3]f32, radius: f32) void {
+    pub fn addLight(r: *Renderer, p: Vec3, c: [3]f32, radius: f32) void {
         if (r.num_lights >= r.lights.len) return;
         r.lights[r.num_lights] = .{ .p = p, .c = c, .r = radius };
         r.num_lights += 1;
@@ -603,6 +653,7 @@ pub const Renderer = struct {
                 r.bindMesh(r.skin_vbuf, r.skin_ibuf, true);
                 r.applyFs(0, 6, 1, 0.6);
                 sg.draw(0, r.skin_count, 1);
+                r.drawOutlines(view);
             }
 
             // smoke shells
@@ -774,6 +825,7 @@ pub const Renderer = struct {
             const res = if (r.rig) |*rig| blk: {
                 character.update(&r.rig_states[i], a, dt);
                 const out = skin_verts[slot * rig.nverts ..][0..rig.nverts];
+                r.skin_outline[slot] = !ally and a.alive;
                 slot += 1;
                 const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying);
                 break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };

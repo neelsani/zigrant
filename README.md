@@ -67,7 +67,7 @@ press Enter to reset the round whenever you like.
 | G | drop the charge |
 | Y | inspect your gun |
 | Tab | scoreboard |
-| Esc | pause: sensitivity (`-` / `=`, Shift for big steps), X for crosshair, V for skins |
+| Esc | pause: sensitivity (`-` / `=`, Shift for big steps), X for crosshair, O for enemy highlight colour, V for skins |
 
 ### Aim that carries over
 
