@@ -95,6 +95,9 @@ const NativeWs = struct {
     /// writes come from the game thread and (pongs) the reader thread
     wmutex: Io.Mutex = .init,
     out: ?*Io.Writer = null,
+    /// over TLS: flushing the TLS writer only encrypts into the socket
+    /// writer's buffer, which needs its own flush to go out
+    use_tls: bool = false,
     thread: ?std.Thread = null,
     stream: ?Io.net.Stream = null,
 
@@ -187,6 +190,7 @@ const NativeWs = struct {
         w.writeAll(hdr[0..n]) catch return c.fail("send failed");
         w.writeAll(masked[0..data.len]) catch return c.fail("send failed");
         w.flush() catch return c.fail("send failed");
+        if (c.use_tls) c.stream_w.interface.flush() catch return c.fail("send failed");
     }
 
     fn fail(c: *NativeWs, why: []const u8) void {
@@ -194,6 +198,8 @@ const NativeWs = struct {
         c.err_len = @min(why.len, c.err_buf.len);
         @memcpy(c.err_buf[0..c.err_len], why[0..c.err_len]);
         c.st.store(.failed, .release);
+        std.log.warn("server connection: {s}", .{c.err_buf[0..c.err_len]});
+        std.log.warn("server connection: {s}", .{c.err_buf[0..c.err_len]});
     }
 
     fn push(c: *NativeWs, kind: Kind, data: []const u8) void {
@@ -265,6 +271,7 @@ const NativeWs = struct {
             });
             in = &c.tls.reader;
             out = &c.tls.writer;
+            c.use_tls = true;
         }
 
         // the upgrade
@@ -275,6 +282,7 @@ const NativeWs = struct {
         try out.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
             "Sec-WebSocket-Key: {s}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: zigrant\r\n\r\n", .{ url.path, url.host, &key });
         try out.flush();
+        if (c.use_tls) try c.stream_w.interface.flush();
         const status = try in.takeDelimiterInclusive('\n');
         if (std.mem.indexOf(u8, status, " 101") == null) return error.UpgradeRefused;
         while (true) {

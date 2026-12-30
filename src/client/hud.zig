@@ -397,8 +397,15 @@ fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
 }
 
 fn drawTitle(ui: *UiState, status: []const u8) void {
-    // translucent side panel over the live 3D backdrop
-    const pw = @max(W * 0.34, 56 * S + 720 * S);
+    // the menu sits to the right of the controls list, past its widest line
+    // (text scales with TS, the layout with S: measure, don't assume)
+    const list_w = tw("LMB/RMB  fire / aim  (or J/K)".len);
+    const mx = @max(W * 0.34 - 330 * S, 56 * S + list_w + 48 * S);
+    // translucent side panel over the live 3D backdrop, wide enough for both
+    // menu boxes fit their longest hint
+    var bw: f32 = 300 * S;
+    for (std.enums.values(MenuItem)) |item| bw = @max(bw, tw(item.hint().len) + 32 * S);
+    const pw = @max(W * 0.34, mx + bw + 30 * S);
     const dark = [4]f32{ 0.03, 0.04, 0.06, 0.86 };
     rectH(0, 0, pw, H, dark, .{ 0.03, 0.04, 0.06, 0.62 });
     rectH(pw, 0, W * 0.16, H, .{ 0.03, 0.04, 0.06, 0.62 }, .{ 0.03, 0.04, 0.06, 0 });
@@ -431,20 +438,18 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     const bots_y = top + n * 22 * S + 10 * S;
     text(x, bots_y, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
     const play_y = bots_y + 46 * S;
-    // the menu sits to the right of the controls list
-    const mx = @max(pw - 330 * S, x + 380 * S);
     const my = top;
     for (std.enums.values(MenuItem), 0..) |item, i| {
         const y = my + @as(f32, @floatFromInt(i)) * 58 * S;
         const sel = ui.menu_sel == item;
-        title_rects[i] = .{ mx - 8 * S, y - 10 * S, 300 * S, 46 * S };
-        rect(mx - 8 * S, y - 10 * S, 300 * S, 46 * S, if (sel) .{ 0.95, 0.38, 0.32, 0.92 } else .{ 1, 1, 1, 0.07 });
+        title_rects[i] = .{ mx - 8 * S, y - 10 * S, bw, 46 * S };
+        rect(mx - 8 * S, y - 10 * S, bw, 46 * S, if (sel) .{ 0.95, 0.38, 0.32, 0.92 } else .{ 1, 1, 1, 0.07 });
         vf.draw(mx + 8 * S, y - 3 * S, .{ .size = 15 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, item.label());
         text(mx + 8 * S, y + 18 * S, if (sel) .{ 255, 236, 230 } else GREY, "{s}", .{item.hint()});
     }
     if (ui.entering_code) {
         const y = my + 4 * 58 * S + 4 * S;
-        rect(mx - 8 * S, y - 10 * S, 300 * S, 40 * S, .{ 0, 0, 0, 0.55 });
+        rect(mx - 8 * S, y - 10 * S, bw, 40 * S, .{ 0, 0, 0, 0.55 });
         var shown: [5]u8 = @splat('_');
         @memcpy(shown[0..ui.code_len], ui.code_buf[0..ui.code_len]);
         vf.draw(mx + 8 * S, y - 2 * S, .{ .size = 18 * S, .weight = 0.9, .tracking = 1.2, .shadow = 0 }, &shown);
@@ -471,7 +476,7 @@ fn drawAccount(ui: *const UiState, x: f32, y: f32) void {
         return;
     }
     if (!a.signed_in) {
-        keyHint(x + 14 * S, y + 4 * S, "N", "SIGN IN WITH ID.NEELS.DEV", .{});
+        keyHintLeft(x, y, "N", "SIGN IN WITH ID.NEELS.DEV", .{});
         text(x, y + 26 * S, GREY, "for rank, levels and skin unlocks online", .{});
         if (a.err.len > 0) text(x, y + 46 * S, RED, "{s}", .{a.err});
         return;
@@ -492,8 +497,8 @@ fn drawAccount(ui: *const UiState, x: f32, y: f32) void {
         text(x, y, WHITE, "{s}", .{a.name});
         text(x, y + 20 * S, GREY, "signed in", .{});
     }
-    keyHint(x + 14 * S, y + 72 * S, "P", "PROFILE", .{});
-    keyHint(x + 130 * S, y + 72 * S, "L", "SIGN OUT", .{});
+    keyHintLeft(x, y + 72 * S, "P", "PROFILE", .{});
+    keyHintLeft(x + 130 * S, y + 72 * S, "L", "SIGN OUT", .{});
 }
 
 /// Your record and recent matches (P on the title).
@@ -759,6 +764,15 @@ fn with(c: [4]f32, a: f32) [4]f32 {
 }
 
 /// Small keycap + label, e.g. [F] HOLD TO PLANT. `cx` centers the pair.
+/// A key hint starting at `x` (keyHint centres on its x).
+fn keyHintLeft(x: f32, y: f32, key: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [96]u8 = undefined;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const size = 5.2 * TS;
+    const kw = @max(lblWidth(size, key) + 12 * S, 22 * S);
+    keyHint(x + (kw + 10 * S + lblWidth(size, str)) * 0.5, y, key, "{s}", .{str});
+}
+
 fn keyHint(cx: f32, y: f32, key: []const u8, comptime fmt: []const u8, args: anytype) void {
     var buf: [96]u8 = undefined;
     const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
