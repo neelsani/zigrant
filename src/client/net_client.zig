@@ -335,6 +335,7 @@ pub const NetClient = struct {
             a.primary = as.primary;
             a.secondary = as.secondary;
             a.slot = as.slot;
+            a.skins[@intFromEnum(a.weapon())] = as.skin;
             a.death_t = as.death_t;
             a.kills = as.kills;
             a.deaths = as.deaths;

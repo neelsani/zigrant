@@ -10,6 +10,7 @@ const m = shared.math;
 const mapmod = shared.map;
 const game = shared.game;
 const wpn = shared.weapons;
+const skins = shared.skins;
 
 pub const FeedEntry = struct {
     killer: u8,
@@ -29,6 +30,7 @@ pub const View = struct {
     ping_ms: f32,
     fps: f32 = 0,
     practice: bool = false,
+    loadout: [wpn.COUNT]u8 = @splat(0),
     frame_ms: f32 = 0,
     status: []const u8,
 };
@@ -51,6 +53,14 @@ pub const UiState = struct {
     mouse_y: f32 = -1,
     /// aim-down-sights blend for the edge vignette
     ads_k: f32 = 0,
+    /// kill banner
+    banner_t: f32 = 0,
+    banner_n: u32 = 0,
+    banner_skin: u8 = 0,
+    banner_head: bool = false,
+    /// skin collection screen
+    collection_open: bool = false,
+    coll_weapon: u8 = @intFromEnum(wpn.WeaponId.halberd),
 };
 
 const vf = @import("vfont.zig");
@@ -154,6 +164,12 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     // FPS / frame time / ping (top right, always on)
     lbl(W - 14 * S, 10 * S, 4.2 * TS, MUTED4, .right, "{d:.0} FPS  {d:.2} MS  {d:.0} PING", .{ view.fps, view.frame_ms, view.ping_ms });
 
+    if (ui.collection_open) {
+        if (ui.started) rect(0, 0, W, H, .{ 0, 0, 0, 0.5 });
+        drawCollection(ui, view);
+        sgl.end();
+        return;
+    }
     if (!ui.started or view.status.len > 0) {
         drawTitle(ui, view.status);
         sgl.end();
@@ -162,11 +178,11 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
 
     // full screen overlays first
     if (inSmoke(g, view_agent.eye())) rect(0, 0, W, H, .{ 0.45, 0.42, 0.55, 0.92 });
-    if (view_agent.scoped and wpn.get(view_agent.weapon()).hasScope() and view_agent.alive) drawScope();
+    if (view_agent.scoped and wpn.get(view_agent.weapon()).scopeOverlay() and view_agent.alive) drawScope();
     {
         // aimed (non-scope) sights: darken and soften the screen edges
         const vw = wpn.get(view_agent.weapon());
-        const want: f32 = if (view_agent.alive and view_agent.scoped and vw.aimable() and !vw.hasScope()) 1 else 0;
+        const want: f32 = if (view_agent.alive and view_agent.scoped and vw.aimable() and !vw.scopeOverlay()) 1 else 0;
         ui.ads_k = m.approach(ui.ads_k, want, dt * 7);
         if (ui.ads_k > 0.01) drawAdsVignette(ui.ads_k);
     }
@@ -187,6 +203,10 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     drawMinimap(g, view);
     drawFeed(g, view);
     if (view_agent.alive) drawVitals(g, view_agent);
+    if (ui.banner_t > 0) {
+        ui.banner_t -= dt;
+        drawKillBanner(ui);
+    }
     drawObjective(g, p, view);
 
     if (view.message_t > 0) {
@@ -229,6 +249,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         textCentered(W * 0.5, H * 0.42 + 56 * S, WHITE, "SCOPED MULTIPLIER {d:.3}   (, / .)", .{ui.scoped_mult});
         textCentered(W * 0.5, H * 0.42 + 82 * S, GREY, "0.07 DEG PER COUNT   -   103 DEG HORIZONTAL FOV", .{});
         textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO QUIT", .{});
+        keyHint(W * 0.5, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
     }
 
     // flash overlay last so it covers everything
@@ -265,12 +286,15 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
         "R        reload",
         "1 2      weapons",
         "B        shop (buy phase)",
+        "Y        inspect weapon",
+        "3        knife",
         "Q E C    smoke, flash, dash",
         "F        plant / defuse",
         "TAB      scores",
     };
     for (lines, 0..) |l, i| text(x, H * 0.44 + @as(f32, @floatFromInt(i)) * 22 * S, .{ 215, 220, 228 }, "{s}", .{l});
     text(x, H * 0.8, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
+    keyHint(x + 90 * S, H * 0.85 + 44 * S, "V", "COLLECTION", .{});
     if (status.len > 0) {
         text(x, H * 0.85, GOLD, "{s}", .{status});
     } else {
@@ -281,7 +305,7 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
 
 fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {
     const w = wpn.get(a.weapon());
-    if (a.scoped and w.hasScope()) return;
+    if (a.scoped and w.scopeOverlay()) return;
     const cx = W * 0.5;
     const cy = H * 0.5;
     // static crosshair (movement / firing error indicators off, the usual
@@ -704,6 +728,162 @@ fn drawMinimap(g: *const game.Game, view: *const View) void {
     const lb = toMap(mapmod.cellCenter(.{ .c = 32, .r = 7 }), .{ ox, oy }, cs);
     lbl(la[0], la[1] - 4 * TS, 6 * TS, GOLD4, .center, "A", .{});
     lbl(lb[0], lb[1] - 4 * TS, 6 * TS, GOLD4, .center, "B", .{});
+}
+
+fn sk3(c: [3]f32, a: f32) [4]f32 {
+    return .{ c[0], c[1], c[2], a };
+}
+
+/// Kill banner: a plate with five diamonds, lit up to this round's kill
+/// count, in the killing skin's glow colour.
+fn drawKillBanner(ui: *const UiState) void {
+    const sk = skins.get(ui.banner_skin);
+    const life: f32 = 2.2;
+    const age = life - ui.banner_t;
+    const a = m.clamp(@min(age * 8, ui.banner_t * 3), 0, 1);
+    const pop = 1 + 0.25 * @exp(-age * 12); // quick scale pop
+    const cx = W * 0.5;
+    const cy = H * 0.7;
+    const col = if (ui.banner_skin == 0) [3]f32{ 0.95, 0.95, 0.97 } else sk.glow;
+    const pw = 240 * S * pop;
+    const ph = 50 * S * pop;
+    rectH(cx - pw * 0.5, cy - ph * 0.5, pw * 0.5, ph, .{ 0.03, 0.04, 0.06, 0 }, .{ 0.03, 0.04, 0.06, 0.65 * a });
+    rectH(cx, cy - ph * 0.5, pw * 0.5, ph, .{ 0.03, 0.04, 0.06, 0.65 * a }, .{ 0.03, 0.04, 0.06, 0 });
+    const n = @min(ui.banner_n, 5);
+    const d = 9 * S * pop;
+    const step = 30 * S * pop;
+    for (0..5) |i| {
+        const x = cx + (@as(f32, @floatFromInt(i)) - 2) * step;
+        const lit = i < n;
+        const c = if (lit) sk3(col, a) else [4]f32{ 1, 1, 1, 0.18 * a };
+        const dd = if (lit and i + 1 == n) d * (1.25 + 0.15 * @sin(age * 18)) else d;
+        sgl.c4f(c[0], c[1], c[2], c[3]);
+        sgl.v2f(x, cy - dd);
+        sgl.v2f(x + dd, cy);
+        sgl.v2f(x, cy + dd);
+        sgl.v2f(x - dd, cy);
+    }
+    const label: []const u8 = switch (n) {
+        1 => if (ui.banner_head) "HEADSHOT" else "ELIMINATED",
+        2 => "DOUBLE",
+        3 => "TRIPLE",
+        4 => "QUADRA",
+        else => "ACE",
+    };
+    lbl(cx, cy + ph * 0.5 + 6 * S, 6 * TS, sk3(col, a), .center, "{s}", .{label});
+}
+
+pub const CollectionHit = union(enum) { none, close, weapon: u8, skin: u8, skin_all: u8 };
+
+var coll_weapon_rects: [wpn.COUNT][4]f32 = @splat(.{ 0, 0, 0, 0 });
+var coll_skin_rects: [skins.skins.len][4]f32 = @splat(.{ 0, 0, 0, 0 });
+var coll_all_rects: [skins.skins.len][4]f32 = @splat(.{ 0, 0, 0, 0 });
+var coll_close_rect: [4]f32 = .{ 0, 0, 0, 0 };
+
+fn inRect(r: [4]f32, x: f32, y: f32) bool {
+    return x >= r[0] and y >= r[1] and x < r[0] + r[2] and y < r[1] + r[3];
+}
+
+pub fn collectionHit(x: f32, y: f32) CollectionHit {
+    if (inRect(coll_close_rect, x, y)) return .close;
+    for (coll_weapon_rects, 0..) |r, i| if (inRect(r, x, y)) return .{ .weapon = @intCast(i) };
+    for (coll_all_rects, 0..) |r, i| if (inRect(r, x, y)) return .{ .skin_all = @intCast(i) };
+    for (coll_skin_rects, 0..) |r, i| if (inRect(r, x, y)) return .{ .skin = @intCast(i) };
+    return .none;
+}
+
+fn drawCollection(ui: *const UiState, view: *const View) void {
+    rect(0, 0, W, H, .{ 0.02, 0.025, 0.04, 0.9 });
+    const margin = 44 * S;
+    lbl(margin, 30 * S, 11 * TS, WHITE4, .left, "COLLECTION", .{});
+    lbl(margin, 30 * S + 11 * TS + 10 * S, 4.6 * TS, MUTED4, .left, "SKINS ARE COSMETIC: FINISH, TRACERS, SOUNDS, KILL BANNER, FINISHERS", .{});
+    // close button
+    const cw = 120 * S;
+    coll_close_rect = .{ W - margin - cw, 30 * S, cw, 34 * S };
+    chamfer(coll_close_rect[0], coll_close_rect[1], cw, 34 * S, 8 * S, .{ 0.15, 0.16, 0.2, 0.9 });
+    lbl(coll_close_rect[0] + cw * 0.5, coll_close_rect[1] + 10 * S, 5 * TS, WHITE4, .center, "CLOSE  V", .{});
+
+    // weapon list
+    const top = 110 * S;
+    const lw = 250 * S;
+    const rh = (H - top - 30 * S) / @as(f32, @floatFromInt(wpn.COUNT));
+    const hov_x = ui.mouse_x;
+    const hov_y = ui.mouse_y;
+    for (std.enums.values(wpn.WeaponId), 0..) |wid, i| {
+        const y = top + @as(f32, @floatFromInt(i)) * rh;
+        const r = [4]f32{ margin, y, lw, rh - 2 * S };
+        coll_weapon_rects[i] = r;
+        const sel = ui.coll_weapon == i;
+        const hov = inRect(r, hov_x, hov_y);
+        rect(r[0], r[1], r[2], r[3], if (sel) [4]f32{ 0.16, 0.2, 0.26, 0.95 } else if (hov) [4]f32{ 0.1, 0.12, 0.16, 0.9 } else [4]f32{ 0.06, 0.07, 0.09, 0.8 });
+        if (sel) rect(r[0], r[1], 3 * S, r[3], ALLY4);
+        const size = @min(5 * TS, rh * 0.5);
+        lbl(r[0] + 12 * S, r[1] + (r[3] - size) * 0.5, size, if (sel) WHITE4 else DIM4, .left, "{s}", .{wpn.get(wid).name});
+        const eq = skins.get(view.loadout[i]);
+        if (view.loadout[i] != 0) {
+            const t = eq.tier.color();
+            rect(r[0] + r[2] - 14 * S, r[1] + r[3] * 0.5 - 4 * S, 8 * S, 8 * S, .{ t[0], t[1], t[2], 1 });
+        }
+    }
+
+    // skin cards for the selected weapon
+    const gx = margin + lw + 30 * S;
+    const gw = W - gx - margin;
+    const cols: usize = 3;
+    const gap = 16 * S;
+    const card_w = (gw - gap * @as(f32, @floatFromInt(cols - 1))) / @as(f32, @floatFromInt(cols));
+    const card_h = 190 * S;
+    const sel_w: wpn.WeaponId = @enumFromInt(ui.coll_weapon);
+    lbl(gx, top - 4 * S, 7 * TS, WHITE4, .left, "{s}", .{wpn.get(sel_w).name});
+    for (skins.skins, 0..) |sk, i| {
+        const cx = gx + @as(f32, @floatFromInt(i % cols)) * (card_w + gap);
+        const cy = top + 40 * S + @as(f32, @floatFromInt(i / cols)) * (card_h + gap);
+        const r = [4]f32{ cx, cy, card_w, card_h };
+        coll_skin_rects[i] = r;
+        const equipped = view.loadout[ui.coll_weapon] == i;
+        const hov = inRect(r, hov_x, hov_y);
+        const tc = sk.tier.color();
+        chamfer(cx, cy, card_w, card_h, 12 * S, if (hov) [4]f32{ 0.12, 0.13, 0.17, 0.96 } else [4]f32{ 0.07, 0.08, 0.11, 0.94 });
+        rectV(cx, cy, card_w, 4 * S, sk3(tc, 1), sk3(tc, 0.4));
+        // swatch: body / trim / glow
+        const base = wpn.get(sel_w).color;
+        const body = sk.body orelse base;
+        const trim = sk.trim orelse [3]f32{ 0.2, 0.21, 0.23 };
+        const sw_y = cy + 18 * S;
+        rect(cx + 16 * S, sw_y, card_w - 32 * S, 46 * S, sk3(body, 1));
+        rect(cx + 16 * S, sw_y + 30 * S, card_w - 32 * S, 16 * S, sk3(trim, 1));
+        if (sk.glow_trim or sk.tier != .standard) rect(cx + 16 * S, sw_y + 27 * S, card_w - 32 * S, 3 * S, sk3(sk.glow, 1));
+        lbl(cx + 16 * S, cy + 78 * S, 6.5 * TS, WHITE4, .left, "{s}", .{sk.name});
+        lbl(cx + 16 * S, cy + 78 * S + 6.5 * TS + 8 * S, 4.2 * TS, sk3(tc, 1), .left, "{s}", .{sk.tier.label()});
+        // feature list
+        var fb: [96]u8 = undefined;
+        var fl: usize = 0;
+        const feats = [_]struct { on: bool, s: []const u8 }{
+            .{ .on = sk.tier != .standard, .s = "TRACER" },
+            .{ .on = sk.glow_trim, .s = "GLOW" },
+            .{ .on = sk.shot_layer != .none, .s = "SOUND" },
+            .{ .on = sk.kill_set != .none, .s = "KILL FX" },
+            .{ .on = sk.finisher != .none, .s = "FINISHER" },
+            .{ .on = sk.flourish, .s = "INSPECT" },
+        };
+        for (feats) |f| {
+            if (!f.on) continue;
+            const part = std.fmt.bufPrint(fb[fl..], "{s}{s}", .{ if (fl > 0) "  " else "", f.s }) catch break;
+            fl += part.len;
+        }
+        lbl(cx + 16 * S, cy + card_h - 52 * S, 4 * TS, MUTED4, .left, "{s}", .{if (fl > 0) fb[0..fl] else "DEFAULT FINISH"});
+        if (equipped) {
+            lbl(cx + card_w - 16 * S, cy + card_h - 26 * S, 4.6 * TS, ALLY4, .right, "EQUIPPED", .{});
+        } else if (hov) {
+            lbl(cx + card_w - 16 * S, cy + card_h - 26 * S, 4.6 * TS, WHITE4, .right, "CLICK TO EQUIP", .{});
+        }
+        // "all guns" mini button
+        const bw = 88 * S;
+        const ar = [4]f32{ cx + 16 * S, cy + card_h - 30 * S, bw, 22 * S };
+        coll_all_rects[i] = ar;
+        rect(ar[0], ar[1], ar[2], ar[3], if (inRect(ar, hov_x, hov_y)) [4]f32{ 0.3, 0.32, 0.38, 0.95 } else [4]f32{ 0.16, 0.17, 0.21, 0.9 });
+        lbl(ar[0] + bw * 0.5, ar[1] + 6 * S, 3.8 * TS, DIM4, .center, "ALL GUNS", .{});
+    }
 }
 
 /// Shop tile rectangles from the last drawn frame (screen pixels), used by

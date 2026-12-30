@@ -9,6 +9,7 @@ const sg = sokol.gfx;
 const sapp = sokol.app;
 const sglue = sokol.glue;
 const shd = @import("shader");
+const skins = @import("shared").skins;
 const post = @import("post_shader");
 const shared = @import("shared");
 const mesh = @import("gfx/mesh.zig");
@@ -95,9 +96,9 @@ const BloomLevel = struct {
 // ---------------------------------------------------------------------------
 // effects
 
-const Tracer = struct { a: Vec3, b: Vec3, t: f32, player: bool };
+const Tracer = struct { a: Vec3, b: Vec3, t: f32, player: bool, c: [3]f32 = .{ 1, 0.78, 0.42 } };
 const Spark = struct { p: Vec3, v: Vec3, t: f32, life: f32, c: [3]f32 };
-const Burst = struct { p: Vec3, t: f32, life: f32, kind: enum { explosion, flash } };
+const Burst = struct { p: Vec3, t: f32, life: f32, kind: enum { explosion, flash, shatter, implode, nova }, c: [3]f32 = .{ 1, 1, 1 } };
 const Light = struct { p: Vec3, c: [3]f32, r: f32 };
 
 var dyn_verts: [160_000]mesh.Vertex = undefined;
@@ -394,6 +395,9 @@ pub const Renderer = struct {
         bob: f32,
         my_team: game.Team,
         time: f32,
+        /// gun inspect progress 0..1 (0 = not inspecting)
+        inspect: f32 = 0,
+        inspect_flourish: bool = false,
     };
 
     /// Advance effects; call once per frame before render().
@@ -815,7 +819,7 @@ pub const Renderer = struct {
         const a = &g.agents[view.viewer.?];
         if (!a.alive) return;
         const w = wpn.get(a.weapon());
-        if (a.scoped and w.hasScope()) return;
+        if (a.scoped and w.scopeOverlay()) return;
 
         const fwd = r.fwd;
         const right = m.rightFromYaw(view.yaw);
@@ -852,17 +856,33 @@ pub const Renderer = struct {
             .add(right.scale(lerp(hip_side, ads_side, k) + bob_x * sway))
             .add(up.scale(lerp(hip_down, ads_down, k) - drop + bob_y * sway))
             .add(fwd.scale(lerp(hip_ahead, ads_ahead, k) - kick * (1 - k * 0.6)));
-        const frame = Mat4.basis(right, up, fwd.scale(-1), pos)
-            .mul(Mat4.rotX(kick * 2.5 * (1 - k * 0.7) - drop * 1.5))
-            .mul(Mat4.rotZ(tilt))
-            .mul(Mat4.rotY(-0.04 * (1 - k)));
+        // inspect: bring the gun in, turn it to show the side, tilt back;
+        // flourish skins add a full roll in the middle
+        var ins_y: f32 = 0;
+        var ins_z: f32 = 0;
+        var ins_x: f32 = 0;
+        var ins_pos: Vec3 = .zero;
+        if (view.inspect > 0 and k < 0.01) {
+            const t = view.inspect;
+            const env = @sin(m.clamp(t, 0, 1) * std.math.pi); // in and out
+            ins_y = env * 1.15;
+            ins_z = env * 0.35 + @sin(t * std.math.pi * 2) * 0.12;
+            ins_x = @sin(t * std.math.pi * 3) * 0.08 * env;
+            if (view.inspect_flourish and t > 0.35 and t < 0.65) ins_z += ((t - 0.35) / 0.3) * std.math.tau;
+            ins_pos = right.scale(-0.07 * env).add(up.scale(0.03 * env)).add(fwd.scale(-0.04 * env));
+        }
+        const frame = Mat4.basis(right, up, fwd.scale(-1), pos.add(ins_pos))
+            .mul(Mat4.rotX(kick * 2.5 * (1 - k * 0.7) - drop * 1.5 + ins_x))
+            .mul(Mat4.rotZ(tilt + ins_z))
+            .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
-        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent);
+        const skin = a.skins[@intFromEnum(a.weapon())];
+        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent, skin);
         r.muzzles[view.viewer.?] = muzzle;
         if (a.muzzle_t > 0) {
             r.addLight(muzzle.add(fwd.scale(0.3)), .{ 10, 6.5, 2.8 }, 6);
             // muzzle flash billboard drawn as part of the viewmodel pass
-            flashStar(&b, muzzle, fwd, right, up, 0.07 + 0.03 * @sin(view.time * 97), view.time);
+            flashStar(&b, muzzle, fwd, right, up, 0.07 + 0.03 * @sin(view.time * 97), view.time, skins.get(skin).flash);
         }
     }
 
@@ -879,7 +899,7 @@ pub const Renderer = struct {
             const to_cam = cam.sub(p).norm();
             const right = to_cam.cross(.up).norm();
             const up = right.cross(to_cam);
-            flashStar(&b, p, m.dirFromAngles(a.yaw, a.pitch), right, up, 0.12, view.time);
+            flashStar(&b, p, m.dirFromAngles(a.yaw, a.pitch), right, up, 0.12, view.time, skins.get(a.skins[@intFromEnum(a.weapon())]).flash);
         }
 
         // tracers: tapered camera-facing ribbons
@@ -890,7 +910,7 @@ pub const Renderer = struct {
             const mid = start.add(t.b).scale(0.5);
             const to_cam = cam.sub(mid).norm();
             const side = d.cross(to_cam).norm().scale(0.011);
-            ribbon(&b, start, t.b, side, .{ 1, 0.78, 0.42 }, 0, 0.9 * alpha);
+            ribbon(&b, start, t.b, side, t.c, 0, 0.9 * alpha);
         }
 
         // sparks: streaks along velocity
@@ -918,6 +938,42 @@ pub const Renderer = struct {
                     disc(&b, bu.p, cam, rad, .{ 1, 0.97, 0.88 }, (1 - k));
                     r.addLight(bu.p, .{ 30 * (1 - k), 29 * (1 - k), 26 * (1 - k) }, 14);
                 },
+                // skin finishers on the round-ending kill
+                .shatter => {
+                    const c = bu.c;
+                    const ring = 0.3 + k * 3.2;
+                    disc(&b, bu.p.add(.{ .y = 1.0 }), cam, ring, c, (1 - k) * 0.55);
+                    disc(&b, bu.p.add(.{ .y = 1.0 }), cam, 0.5 * (1 - k), .{ 1, 1, 1 }, (1 - k));
+                    const li = (1 - k) * 18;
+                    r.addLight(bu.p.add(.{ .y = 1.2 }), .{ c[0] * li, c[1] * li, c[2] * li }, 9);
+                },
+                .implode => {
+                    const c = bu.c;
+                    // ring collapses for the first half, then a beam fires upward
+                    if (k < 0.45) {
+                        const kk = k / 0.45;
+                        disc(&b, bu.p.add(.{ .y = 1.0 }), cam, 3.0 * (1 - kk) + 0.1, c, 0.25 + 0.6 * kk);
+                    } else {
+                        const kk = (k - 0.45) / 0.55;
+                        const to_cam = cam.sub(bu.p).norm();
+                        const side = Vec3.up.cross(to_cam).norm().scale(0.35 * (1 - kk) + 0.05);
+                        ribbon(&b, bu.p, bu.p.add(.{ .y = 14 }), side, c, 0.9 * (1 - kk), 0);
+                        disc(&b, bu.p.add(.{ .y = 0.1 }), cam, 0.6 + kk * 2.5, c, (1 - kk) * 0.6);
+                    }
+                    const li = (1 - k) * 22;
+                    r.addLight(bu.p.add(.{ .y = 1.5 }), .{ c[0] * li, c[1] * li, c[2] * li }, 10);
+                },
+                .nova => {
+                    const c = bu.c;
+                    const rad = 0.4 + k * 5.5;
+                    disc(&b, bu.p.add(.{ .y = 1.1 }), cam, rad, c, (1 - k) * 0.7);
+                    disc(&b, bu.p.add(.{ .y = 1.1 }), cam, rad * 0.4, .{ 1, 1, 0.95 }, (1 - k) * (1 - k));
+                    const to_cam = cam.sub(bu.p).norm();
+                    const side = Vec3.up.cross(to_cam).norm().scale(0.2 * (1 - k));
+                    ribbon(&b, bu.p, bu.p.add(.{ .y = 10 * (0.3 + k) }), side, .{ 1, 0.95, 0.8 }, (1 - k), 0);
+                    const li = (1 - k) * 35;
+                    r.addLight(bu.p.add(.{ .y = 2 }), .{ c[0] * li, c[1] * li, c[2] * li }, 14);
+                },
             }
         }
 
@@ -940,9 +996,9 @@ pub const Renderer = struct {
     // -----------------------------------------------------------------------
     // effect API (called from gameplay event handling)
 
-    pub fn addTracer(r: *Renderer, a: Vec3, b: Vec3, player: bool) void {
+    pub fn addTracer(r: *Renderer, a: Vec3, b: Vec3, player: bool, c: [3]f32) void {
         if (r.num_tracers >= r.tracers.len) return;
-        r.tracers[r.num_tracers] = .{ .a = a, .b = b, .t = 0.09, .player = player };
+        r.tracers[r.num_tracers] = .{ .a = a, .b = b, .t = 0.09, .player = player, .c = c };
         r.num_tracers += 1;
     }
 
@@ -955,6 +1011,26 @@ pub const Renderer = struct {
             r.num_sparks += 1;
         }
         r.addLight(p.add(n.scale(0.2)), .{ c[0] * 1.5, c[1] * 1.5, c[2] * 1.5 }, 1.5);
+    }
+
+    /// Round-ending finisher effect at a victim's position.
+    pub fn addFinisher(r: *Renderer, p: Vec3, fin: skins.Finisher, c: [3]f32, rng: std.Random) void {
+        if (fin == .none or r.num_bursts >= r.bursts.len) return;
+        const life: f32 = switch (fin) {
+            .shatter => 1.1,
+            .implode => 1.8,
+            .nova => 1.5,
+            .none => 0,
+        };
+        r.bursts[r.num_bursts] = .{ .p = p, .t = life, .life = life, .kind = switch (fin) {
+            .shatter => .shatter,
+            .implode => .implode,
+            else => .nova,
+        }, .c = c };
+        r.num_bursts += 1;
+        // shards / embers
+        const n: usize = if (fin == .shatter) 60 else 34;
+        r.addSparks(p.add(.{ .y = 1.0 }), .up, n, c, rng);
     }
 
     pub fn addBurst(r: *Renderer, p: Vec3, explosion: bool) void {
@@ -1000,8 +1076,7 @@ fn disc(b: *mesh.Builder, center: Vec3, cam: Vec3, radius: f32, c: [3]f32, a: f3
     }
 }
 
-fn flashStar(b: *mesh.Builder, p: Vec3, dir: Vec3, right: Vec3, up: Vec3, size: f32, time: f32) void {
-    const c = [3]f32{ 1, 0.72, 0.32 };
+fn flashStar(b: *mesh.Builder, p: Vec3, dir: Vec3, right: Vec3, up: Vec3, size: f32, time: f32, c: [3]f32) void {
     const rot = time * 31.0;
     for (0..3) |i| {
         const th = rot + @as(f32, @floatFromInt(i)) * std.math.pi / 3.0;

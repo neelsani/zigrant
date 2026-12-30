@@ -233,6 +233,11 @@ pub const Weapon = struct {
         };
     }
 
+    /// client: aimed view is a full-screen optic instead of the gun's sight
+    pub fn scopeOverlay(w: *const Weapon) bool {
+        return w.zoom >= 1.5;
+    }
+
     pub fn aimable(w: *const Weapon) bool {
         return w.alt == .zoom or w.alt == .zoom_burst;
     }

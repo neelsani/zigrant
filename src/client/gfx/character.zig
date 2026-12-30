@@ -332,7 +332,7 @@ pub fn build(
 
         const saved = gear.xf;
         gear.xf = root.mul(aim).mul(Mat4.scaling(.{ .x = 1 / scale, .y = 1 / scale, .z = 1 / scale }));
-        models.buildGun(gear, a.weapon(), accent);
+        models.buildGun(gear, a.weapon(), accent, a.skins[@intFromEnum(a.weapon())]);
         const mz = gear.xf.mulPoint(gi.muzzle);
         res.muzzle = mz;
         res.muzzle_dir = gear.xf.mulPoint(gi.muzzle.add(V(0, 0, -1))).sub(mz).norm();

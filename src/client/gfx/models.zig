@@ -6,6 +6,10 @@ const mesh = @import("mesh.zig");
 const m = shared.math;
 const game = shared.game;
 const wpn = shared.weapons;
+const skins = shared.skins;
+
+/// skin applied by the paint/polymer/glow helpers during buildGun
+var cur_skin: *const skins.Skin = &skins.skins[0];
 
 const Vec3 = m.Vec3;
 const Mat4 = m.Mat4;
@@ -38,9 +42,9 @@ pub fn gunInfo(id: wpn.WeaponId) GunInfo {
         .pistol, .machine_pistol, .long_pistol => V(0, 0.058, 0.03),
         .revolver => V(0, 0.07, 0.04),
         .pocket_shotgun => V(0, 0.046, 0.0),
-        .smg_compact, .smg => V(0, 0.103, -0.04),
-        .burst_rifle => V(0, 0.115, -0.03),
-        .rifle, .rifle_supp => V(0, 0.132, 0.0),
+        .smg_compact, .smg => V(0, 0.103, -0.06),
+        .burst_rifle => V(0, 0.115, -0.05),
+        .rifle, .rifle_supp => V(0, 0.132, -0.02),
         .marksman => V(0, 0.13, 0.05),
         .lmg_light, .lmg_heavy => V(0, 0.124, -0.02),
         .pump, .auto_shotgun => V(0, 0.085, 0.0),
@@ -48,9 +52,9 @@ pub fn gunInfo(id: wpn.WeaponId) GunInfo {
         .knife => V(0, 0.0, 0),
     };
     gi.sight_dist = switch (wpn.get(id).model) {
-        .rifle, .rifle_supp, .burst_rifle => 0.17,
-        .smg_compact, .smg => 0.18,
-        .lmg_light, .lmg_heavy => 0.2,
+        .rifle, .rifle_supp, .burst_rifle => 0.27,
+        .smg_compact, .smg => 0.26,
+        .lmg_light, .lmg_heavy => 0.28,
         .marksman => 0.12,
         else => 0.24,
     };
@@ -93,12 +97,15 @@ fn steel(c: u24) Surface {
     return .{ .color = hex(c), .material = .painted, .roughness = 0.32, .metal = 0.85 };
 }
 fn polymer(c: u24) Surface {
+    if (cur_skin.trim) |t| return .{ .color = t, .material = .rubber, .roughness = 0.5, .metal = 0.05 };
     return .{ .color = hex(c), .material = .rubber, .roughness = 0.55, .metal = 0 };
 }
 fn paint(c: [3]f32) Surface {
+    if (cur_skin.body) |bc| return .{ .color = bc, .material = .painted, .roughness = cur_skin.rough, .metal = cur_skin.metal };
     return .{ .color = c, .material = .painted, .roughness = 0.42, .metal = 0.2 };
 }
 fn glow(c: [3]f32) Surface {
+    if (cur_skin.tier != .standard) return .{ .color = cur_skin.glow, .material = .emissive };
     return .{ .color = c, .material = .emissive };
 }
 
@@ -120,10 +127,23 @@ fn rb(b: *Builder, c: Vec3, h: Vec3, r: f32, s: Surface) void {
     b.roundBox(c, h, r, s, 1);
 }
 
-pub fn buildGun(b: *Builder, id: wpn.WeaponId, accent: [3]f32) void {
+pub fn buildGun(b: *Builder, id: wpn.WeaponId, accent: [3]f32, skin_id: u8) void {
     _ = accent;
+    cur_skin = skins.get(skin_id);
+    defer cur_skin = &skins.skins[0];
     const w = wpn.get(id);
     const tone = w.color;
+    defer if (cur_skin.glow_trim and w.category != .melee) {
+        // glowing trim lines along both flanks
+        const gi = gunInfo(id);
+        const z0: f32 = 0.06;
+        const z1: f32 = gi.muzzle.z * 0.62;
+        const half_len = (z0 - z1) * 0.5;
+        const half_w: f32 = if (gi.two_handed_pistol) 0.0175 else 0.0265;
+        for ([_]f32{ -1, 1 }) |sd| {
+            rb(b, V(sd * half_w, gi.muzzle.y - 0.004, (z0 + z1) * 0.5), V(0.0012, 0.0022, half_len), 0.0008, glow(cur_skin.glow));
+        }
+    };
     switch (w.model) {
         .knife => {
             const blade_s: Surface = .{ .color = hex(0xB8BCC2), .material = .painted, .roughness = 0.18, .metal = 1 };
@@ -191,8 +211,7 @@ pub fn buildGun(b: *Builder, id: wpn.WeaponId, accent: [3]f32) void {
         },
         .burst_rifle => {
             rifleBase(b, tone, 0.46, 0.0);
-            rb(b, V(0, 0.1, -0.05), V(0.014, 0.014, 0.05), 0.003, steel(0x17181A));
-            rb(b, V(0, 0.115, -0.05), V(0.009, 0.006, 0.051), 0.001, glow(.{ 0.3, 1.0, 0.6 }));
+            sightFrame(b, 0.115, -0.05, 0.016, 0.012);
         },
         .marksman => {
             rifleBase(b, tone, 0.6, 0.0);
@@ -269,9 +288,7 @@ fn smgBase(b: *Builder, tone: [3]f32, half: f32, suppressed: bool) void {
     rb(b, V(0, 0.06, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
     rb(b, V(0, 0.0, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
     rb(b, V(0, 0.03, 0.22), V(0.016, 0.05, 0.012), 0.006, polymer(0x24272A));
-    rb(b, V(0, 0.1, -0.06), V(0.017, 0.016, 0.03), 0.004, steel(0x1A1B1D));
-    rb(b, V(0, 0.103, -0.06), V(0.011, 0.009, 0.031), 0.001, .{ .color = .{ 0.2, 0.3, 0.32 }, .material = .glass, .roughness = 0.05, .metal = 0.5 });
-    rb(b, V(0, 0.103, -0.06), V(0.0012, 0.0012, 0.032), 0.0005, glow(.{ 1.0, 0.2, 0.15 }));
+    sightFrame(b, 0.103, -0.06, 0.017, 0.012);
 }
 
 fn gripAndStock(b: *Builder, tone: [3]f32, grip_z: f32, wood: bool) void {
@@ -332,11 +349,22 @@ fn scope(b: *Builder, y: f32, z0: f32, len: f32, r: f32) void {
     rb(b, V(0, y - 0.035, z0 - len * 0.85), V(0.01, 0.015, 0.012), 0.003, s);
 }
 
+/// Open reflex sight: a thin window frame you look through, with a small
+/// projected dot on the sight axis (y, z).
 fn redDot(b: *Builder, y: f32, z: f32) void {
-    barrel(b, 0, y, z, 0.1, 0.022, steel(0x17181A), 14);
-    rb(b, V(0, y - 0.027, z - 0.05), V(0.012, 0.012, 0.03), 0.003, steel(0x17181A));
-    barrel(b, 0, y, z + 0.02, 0.002, 0.018, .{ .color = .{ 0.15, 0.25, 0.3 }, .material = .glass, .roughness = 0.05, .metal = 0.6 }, 14);
-    rb(b, V(0, y, z - 0.03), V(0.0015, 0.0015, 0.0015), 0.0007, glow(.{ 1.0, 0.15, 0.1 }));
+    sightFrame(b, y, z, 0.021, 0.017);
+}
+
+fn sightFrame(b: *Builder, y: f32, z: f32, half_w: f32, half_h: f32) void {
+    const s = steel(0x17181A);
+    const t: f32 = 0.0022; // frame bar thickness
+    const d: f32 = 0.006; // frame depth
+    rb(b, V(-half_w, y, z), V(t, half_h, d), 0.001, s); // left post
+    rb(b, V(half_w, y, z), V(t, half_h, d), 0.001, s); // right post
+    rb(b, V(0, y + half_h, z), V(half_w + t, t, d), 0.001, s); // top bar
+    rb(b, V(0, y - half_h, z), V(half_w + t, t * 1.6, d * 3), 0.001, s); // base
+    rb(b, V(0, y - half_h - 0.012, z), V(0.01, 0.012, 0.022), 0.003, s); // mount
+    rb(b, V(0, y, z - 0.004), V(0.0011, 0.0011, 0.0006), 0.0004, glow(.{ 1.0, 0.15, 0.1 })); // dot
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +509,7 @@ pub fn buildOperator(b: *Builder, a: *const game.Agent, an: *const Anim, accent:
         .mul(Mat4.translate(hold.add(V(0, -reload_drop * 0.05, kick))));
     if (a.alive) {
         const s = push(b, aim);
-        buildGun(b, a.weapon(), accent);
+        buildGun(b, a.weapon(), accent, a.skins[@intFromEnum(a.weapon())]);
         b.xf = s;
     }
     const grip = aim.mulPoint(.zero);
@@ -502,7 +530,7 @@ pub fn buildOperator(b: *Builder, a: *const game.Agent, an: *const Anim, accent:
 }
 
 /// First-person arms + gun, built in a camera-aligned frame.
-pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [3]f32) Vec3 {
+pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [3]f32, skin_id: u8) Vec3 {
     const gi = gunInfo(id);
     const suit: Surface = .{ .color = hex(0x30353C), .material = .cloth, .roughness = 0.85 };
     const plate: Surface = .{ .color = hex(0x4A5058), .material = .painted, .roughness = 0.45, .metal = 0.25 };
@@ -510,7 +538,7 @@ pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [
     const acc: Surface = .{ .color = .{ team_accent[0] * 0.55, team_accent[1] * 0.55, team_accent[2] * 0.55 }, .material = .painted, .roughness = 0.6 };
     const saved = b.xf;
     b.xf = frame;
-    buildGun(b, id, team_accent);
+    buildGun(b, id, team_accent, skin_id);
     b.xf = saved;
     // arms come from below/behind the camera
     const grip = frame.mulPoint(.zero);

@@ -14,6 +14,7 @@ const Map = mapmod.Map;
 const Cell = mapmod.Cell;
 const WeaponId = wpn.WeaponId;
 const Slot = wpn.Slot;
+const skinsmod = @import("skins.zig");
 
 pub const TICK_RATE = 128;
 pub const TICK_DT: f32 = 1.0 / @as(f32, TICK_RATE);
@@ -103,6 +104,8 @@ pub const Cmd = struct {
     dash: bool = false,
     /// practice only: skip the buy phase, or restart the round
     restart: bool = false,
+    /// cosmetic: equip skin [1] on weapon [0]
+    equip: ?[2]u8 = null,
     switch_slot: ?Slot = null,
     /// index into `weapons.shop`
     buy: ?u8 = null,
@@ -152,6 +155,8 @@ pub const Agent = struct {
     /// 0 = hip, 1 = first zoom, 2 = second zoom (snipers)
     zoom_level: u8 = 0,
     prev_alt: bool = false,
+    /// equipped skin per weapon (cosmetic)
+    skins: [wpn.COUNT]u8 = @splat(0),
 
     fire_cd: f32 = 0,
     reload_t: f32 = 0,
@@ -664,6 +669,9 @@ pub const Game = struct {
             a.squad = if (i < TEAM_SIZE) 0 else 1;
             a.team = if (i < TEAM_SIZE) .attack else .defend;
             a.credits = 800;
+            // bots show off a few cosmetic skins (half keep the factory look)
+            const r = g.random();
+            for (&a.skins) |*sk| sk.* = if (r.boolean()) 0 else r.uintLessThan(u8, skinsmod.skins.len);
         }
         g.startRound(true);
         return g;
@@ -1024,6 +1032,9 @@ pub const Game = struct {
 
     fn simulateAgent(g: *Game, idx: u8, cmd: Cmd, dt: f32) void {
         const a = &g.agents[idx];
+        if (cmd.equip) |eq| {
+            if (eq[0] < wpn.COUNT and eq[1] < skinsmod.skins.len) a.skins[eq[0]] = eq[1];
+        }
         if (cmd.buy) |bi| {
             if (bi < wpn.shop.len) _ = g.buy(idx, wpn.shop[bi]);
         }
@@ -1237,7 +1248,7 @@ pub const Game = struct {
             }
         }
 
-        g.emit(.{ .kind = .shot, .pos = shot.origin, .end = tracer_end, .agent = idx, .weapon = shot.weapon });
+        g.emit(.{ .kind = .shot, .pos = shot.origin, .end = tracer_end, .agent = idx, .weapon = shot.weapon, .extra2 = shooter.skins[@intFromEnum(shot.weapon)] });
         if (!melee) bots.hearNoise(g, idx, shot.origin, 45);
         for (0..g.num_agents) |vi| {
             if (dmg_acc[vi] <= 0) continue;
@@ -1287,6 +1298,7 @@ pub const Game = struct {
             .head = head,
             .weapon = wid,
             .extra = @intFromBool(killer == null),
+            .extra2 = if (killer) |k| g.agents[k].skins[@intFromEnum(wid)] else 0,
         });
     }
 

@@ -27,7 +27,46 @@ pub const Sound = enum {
     dash,
     win,
     loss,
+    // skin gunshot layers
+    layer_crystal,
+    layer_plasma,
+    layer_thunder,
+    layer_brass,
+    // skin kill sounds: set x step 1..5
+    kill_ember_1,
+    kill_ember_2,
+    kill_ember_3,
+    kill_ember_4,
+    kill_ember_5,
+    kill_crystal_1,
+    kill_crystal_2,
+    kill_crystal_3,
+    kill_crystal_4,
+    kill_crystal_5,
+    kill_void_1,
+    kill_void_2,
+    kill_void_3,
+    kill_void_4,
+    kill_void_5,
+    kill_brass_1,
+    kill_brass_2,
+    kill_brass_3,
+    kill_brass_4,
+    kill_brass_5,
+    // round-ending finishers
+    finisher_shatter,
+    finisher_implode,
+    finisher_nova,
+    inspect,
 };
+
+/// Kill sound for a skin's kill set at the n-th kill of the round (1..5+).
+pub fn killSound(set: u8, n: u32) ?Sound {
+    if (set == 0) return null;
+    const step: u32 = @min(@max(n, 1), 5) - 1;
+    const base: u32 = @intFromEnum(Sound.kill_ember_1) + (@as(u32, set) - 1) * 5;
+    return @enumFromInt(base + step);
+}
 
 const SAMPLE_RATE = 44100;
 const MAX_LEN = SAMPLE_RATE * 2;
@@ -190,8 +229,100 @@ fn synthAll() void {
     }.f);
 }
 
+/// Escalating kill chime. `timbre`: 0 warm saw-ish, 1 glassy bell, 2 dark
+/// detuned, 3 bright brass. Steps climb a scale; step 5 is a full chord.
+fn killChime(comptime timbre: u8, comptime step: u8) fn (f32, usize, *[4]f32) f32 {
+    return struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            const scale = [_]f32{ 1.0, 1.122, 1.26, 1.498, 2.0 };
+            const roots = [_]f32{ 330, 784, 196, 523 };
+            const root = roots[timbre];
+            var out: f32 = 0;
+            const n_notes: usize = if (step == 5) 4 else 1;
+            for (0..n_notes) |k| {
+                const fr = root * scale[if (step == 5) @min(k * 1 + 1, 4) else step - 1] * (if (k == 3) @as(f32, 2) else 1);
+                const delay = @as(f32, @floatFromInt(k)) * 0.045;
+                if (t < delay) continue;
+                const tt = t - delay;
+                const tone_ = switch (timbre) {
+                    0 => sine(fr, tt) * 0.6 + sine(fr * 2, tt) * 0.25 + sine(fr * 3, tt) * 0.12,
+                    1 => sine(fr, tt) * 0.5 + sine(fr * 2.76, tt) * 0.25 * @exp(-tt * 6) + sine(fr * 5.4, tt) * 0.12 * @exp(-tt * 12),
+                    2 => sine(fr, tt) * 0.45 + sine(fr * 1.007, tt) * 0.45 + lowpass(st, 0, noise(), 0.05) * 0.4 * @exp(-tt * 10),
+                    else => sine(fr, tt) * 0.5 + sine(fr * 2, tt) * 0.3 + sine(fr * 4, tt) * 0.15 * @exp(-tt * 8),
+                };
+                out += tone_ * @exp(-tt * (if (step == 5) @as(f32, 2.2) else 4.5));
+            }
+            return std.math.clamp(out * 0.42, -1, 1);
+        }
+    }.f;
+}
+
+fn synthSkins() void {
+    gen(.layer_crystal, 0.35, struct {
+        fn f(t: f32, _: usize, _: *[4]f32) f32 {
+            return (sine(2350, t) * 0.4 + sine(3520 * (1 + t * 0.2), t) * 0.25) * @exp(-t * 14) * 0.5;
+        }
+    }.f);
+    gen(.layer_plasma, 0.3, struct {
+        fn f(t: f32, _: usize, _: *[4]f32) f32 {
+            const fr = 900 * @exp(-t * 9) + 120;
+            return (sine(fr, t) + 0.4 * sine(fr * 1.5, t)) * @exp(-t * 11) * 0.45;
+        }
+    }.f);
+    gen(.layer_thunder, 0.55, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            return lowpass(st, 0, noise(), 0.03) * 4 * @exp(-t * 6) + sine(55, t) * @exp(-t * 8) * 0.5;
+        }
+    }.f);
+    gen(.layer_brass, 0.3, struct {
+        fn f(t: f32, _: usize, _: *[4]f32) f32 {
+            // metallic ping, inharmonic partials
+            return (sine(1180, t) * 0.35 + sine(1783, t) * 0.25 + sine(2911, t) * 0.15) * @exp(-t * 16) * 0.55;
+        }
+    }.f);
+    inline for (.{ "ember", "crystal", "void", "brass" }, 0..) |name, ti| {
+        inline for (1..6) |step| {
+            gen(@field(Sound, "kill_" ++ name ++ "_" ++ std.fmt.comptimePrint("{d}", .{step})), if (step == 5) 1.2 else 0.6, killChime(ti, step));
+        }
+    }
+    gen(.finisher_shatter, 1.6, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            // glass burst: noise crack then a shower of high pings
+            const crack = noise() * @exp(-t * 18) * 0.7;
+            var pings: f32 = 0;
+            inline for (.{ 0.05, 0.11, 0.19, 0.26, 0.37, 0.5 }, .{ 3100, 2600, 3900, 2200, 4400, 2900 }) |d, fr| {
+                if (t > d) pings += sine(fr, t - d) * @exp(-(t - d) * 9) * 0.22;
+            }
+            return std.math.clamp(crack + pings + lowpass(st, 0, noise(), 0.1) * @exp(-t * 3) * 0.3, -1, 1);
+        }
+    }.f);
+    gen(.finisher_implode, 1.8, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            // reversed swell into a deep drop
+            const swell = if (t < 0.7) lowpass(st, 0, noise(), 0.02 + t * 0.2) * (t / 0.7) * 2.5 else 0;
+            const drop = if (t >= 0.7) sine(80 * @exp(-(t - 0.7) * 2), t) * @exp(-(t - 0.7) * 2.2) * 0.9 else 0;
+            return std.math.clamp(swell + drop, -1, 1);
+        }
+    }.f);
+    gen(.finisher_nova, 1.6, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            const chord = (sine(523, t) + sine(659, t) * 0.8 + sine(784, t) * 0.7 + sine(1047, t) * 0.5) * 0.22 * @exp(-t * 1.6);
+            const whoosh = lowpass(st, 0, noise(), 0.08) * @exp(-t * 4) * 1.2;
+            return std.math.clamp(chord + whoosh, -1, 1);
+        }
+    }.f);
+    gen(.inspect, 0.35, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            const c1 = @exp(-@abs(t - 0.02) * 300);
+            const c2 = @exp(-@abs(t - 0.22) * 260);
+            return lowpass(st, 0, noise(), 0.6) * (c1 + c2 * 0.7) * 0.7;
+        }
+    }.f);
+}
+
 pub fn init() void {
     synthAll();
+    synthSkins();
     saudio.setup(.{
         .sample_rate = SAMPLE_RATE,
         .num_channels = 2,

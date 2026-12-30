@@ -19,6 +19,7 @@ pub const math = shared.math;
 const m = math;
 const game = shared.game;
 const wpn = shared.weapons;
+const skins = shared.skins;
 const mapmod = shared.map;
 const udp = shared.net.udp;
 const proto = shared.net.protocol;
@@ -58,6 +59,14 @@ const state = struct {
     var debug_input: bool = false;
     var sens_from_cli: bool = false;
     var debug_ads: bool = false;
+    /// equipped skin per weapon (saved), and which still need sending
+    var loadout: [wpn.COUNT]u8 = @splat(0);
+    var equip_pending: [wpn.COUNT]bool = @splat(false);
+    /// your kills this round (kill sound / banner step)
+    var round_kills: u32 = 0;
+    /// gun inspect animation time left / total
+    var inspect_t: f32 = 0;
+    var inspect_len: f32 = 0;
     var renderer_ready = false;
     /// placeholder world for the title screen
     var title_world: game.Game = undefined;
@@ -115,8 +124,17 @@ fn setStatus(comptime fmt: []const u8, args: anytype) void {
 // ---------------------------------------------------------------------------
 // session management
 
+/// Equip a skin locally and queue it for the server.
+pub fn equipSkin(w: wpn.WeaponId, skin: u8) void {
+    state.loadout[@intFromEnum(w)] = skin;
+    state.equip_pending[@intFromEnum(w)] = true;
+    saveSettings();
+}
+
 fn startSession() void {
     stopSession();
+    state.equip_pending = @splat(true);
+    state.round_kills = 0;
     const addr: udp.Address = blk: {
         if (state.connect_addr) |a| {
             state.mode = .remote;
@@ -221,6 +239,7 @@ fn setupTitleLineup(g: *game.Game) void {
         a.pitch = -0.08 - 0.05 * @abs(fi - 2);
         a.crouch = if (i == 4) 0.6 else 0;
         a.on_ground = true;
+        a.skins[@intFromEnum(w)] = @intCast((i + 2) % skins.skins.len);
         if (wpn.get(w).slot == .secondary) {
             a.primary = null;
             a.secondary = w;
@@ -252,11 +271,20 @@ fn loadSettings() void {
     const path = settingsPath(&pb) orelse return;
     const f = fopen(path, "rb") orelse return;
     defer _ = fclose(f);
-    var buf: [256]u8 = undefined;
+    var buf: [2048]u8 = undefined;
     const n = fread(&buf, 1, buf.len, f);
     var it = std.mem.tokenizeAny(u8, buf[0..n], " \r\n");
     while (it.next()) |k| {
         const v = it.next() orelse break;
+        if (std.mem.eql(u8, k, "skin")) {
+            // "skin <weapon> <skin index>"
+            const sv = it.next() orelse break;
+            const si = std.fmt.parseInt(u8, sv, 10) catch continue;
+            for (std.enums.values(wpn.WeaponId)) |wid| {
+                if (std.mem.eql(u8, @tagName(wid), v) and si < skins.skins.len) state.loadout[@intFromEnum(wid)] = si;
+            }
+            continue;
+        }
         const x = std.fmt.parseFloat(f32, v) catch continue;
         if (std.mem.eql(u8, k, "sens")) state.ui.sensitivity = m.clamp(x, 0.01, 10);
         if (std.mem.eql(u8, k, "scoped")) state.ui.scoped_mult = m.clamp(x, 0.01, 3);
@@ -266,8 +294,14 @@ fn loadSettings() void {
 fn saveSettings() void {
     var pb: [512]u8 = undefined;
     const path = settingsPath(&pb) orelse return;
-    var buf: [128]u8 = undefined;
-    const s = std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\n", .{ state.ui.sensitivity, state.ui.scoped_mult }) catch return;
+    var buf: [2048]u8 = undefined;
+    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\n", .{ state.ui.sensitivity, state.ui.scoped_mult }) catch return).len;
+    for (std.enums.values(wpn.WeaponId)) |wid| {
+        const si = state.loadout[@intFromEnum(wid)];
+        if (si == 0) continue;
+        len += (std.fmt.bufPrint(buf[len..], "skin {s} {d}\n", .{ @tagName(wid), si }) catch break).len;
+    }
+    const s = buf[0..len];
     const f = fopen(path, "wb") orelse return;
     defer _ = fclose(f);
     _ = fwrite(s.ptr, 1, s.len, f);
@@ -318,6 +352,16 @@ fn spatial(pos: Vec3, eye: Vec3, yaw: f32) struct { gain: f32, pan: f32 } {
     return .{ .gain = gain, .pan = pan };
 }
 
+fn shotLayer(sk: *const skins.Skin) ?audio.Sound {
+    return switch (sk.shot_layer) {
+        .none => null,
+        .crystal => .layer_crystal,
+        .plasma => .layer_plasma,
+        .thunder => .layer_thunder,
+        .brass => .layer_brass,
+    };
+}
+
 fn shotSound(w: wpn.WeaponId) audio.Sound {
     const def = wpn.get(w);
     return switch (def.category) {
@@ -352,9 +396,11 @@ fn predictedShot(shot: game.Shot) void {
     const hit = g.map.raycast(shot.origin, shot.dir, 150);
     const t = if (hit) |h| h.t else 150;
     const end = shot.origin.add(shot.dir.scale(t));
-    state.r.addTracer(localMuzzle(a), end, true);
+    const sk = skins.get(state.loadout[@intFromEnum(shot.weapon)]);
+    state.r.addTracer(localMuzzle(a), end, true, sk.tracer);
     if (hit) |h| state.r.addSparks(end, h.normal, 5, .{ 0.9, 0.85, 0.6 }, state.rng.random());
     audio.play(shotSound(shot.weapon), 0.7, 0);
+    if (shotLayer(sk)) |l| audio.play(l, 0.45, 0);
 }
 
 fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
@@ -371,8 +417,10 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
                 if (mine and predicted_self) continue; // already shown locally
                 const a = &g.agents[e.agent];
                 const start = if (mine) localMuzzle(a) else e.pos;
-                state.r.addTracer(start, e.end, mine);
+                const sk = skins.get(e.extra2);
+                state.r.addTracer(start, e.end, mine, sk.tracer);
                 audio.play(shotSound(e.weapon), if (mine) 0.7 else sp.gain * 0.9, if (mine) 0 else sp.pan);
+                if (shotLayer(sk)) |l| audio.play(l, if (mine) 0.45 else sp.gain * 0.5, if (mine) 0 else sp.pan);
             },
             .impact => if (!(mine and predicted_self)) state.r.addSparks(e.pos, e.normal, 5, .{ 0.9, 0.85, 0.6 }, rnd),
             .hit => {
@@ -386,7 +434,28 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
             },
             .kill => {
                 if (e.extra == 0) pushFeed(.{ .killer = e.agent, .victim = e.other, .weapon = e.weapon, .head = e.head, .t = 6 });
-                if (mine and e.other != me) audio.play(.kill, 0.6, 0);
+                const sk = skins.get(e.extra2);
+                if (mine and e.other != me and e.extra == 0) {
+                    state.round_kills += 1;
+                    if (audio.killSound(@intFromEnum(sk.kill_set), state.round_kills)) |ks| {
+                        audio.play(ks, 0.7, 0);
+                    } else audio.play(.kill, 0.6, 0);
+                    state.ui.banner_t = 2.2;
+                    state.ui.banner_n = state.round_kills;
+                    state.ui.banner_skin = if (sk.banner) e.extra2 else 0;
+                    state.ui.banner_head = e.head;
+                }
+                // round-ending kill: the killer's skin finisher, seen by everyone
+                const vteam = g.agents[e.other].team;
+                if (e.extra == 0 and sk.finisher != .none and g.teamAlive(vteam) == 0 and g.agents[e.agent].team != vteam) {
+                    state.r.addFinisher(e.pos, sk.finisher, sk.glow, rnd);
+                    const fs: audio.Sound = switch (sk.finisher) {
+                        .shatter => .finisher_shatter,
+                        .implode => .finisher_implode,
+                        else => .finisher_nova,
+                    };
+                    audio.play(fs, @max(sp.gain, 0.5), sp.pan);
+                }
             },
             .footstep => if (!mine) audio.play(.step, sp.gain * 0.9, sp.pan) else audio.play(.step, 0.18, 0),
             .reload => if (mine) audio.play(.reload, 0.5, 0),
@@ -409,6 +478,7 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
             },
             .smoke_pop => audio.play(.smoke, sp.gain, sp.pan),
             .round_start => {
+                state.round_kills = 0;
                 if (e.extra2 != 0 and e.extra > 1) {
                     setMessage("SWITCHING SIDES  -  ROUND {d}", .{e.extra});
                 } else setMessage("ROUND {d}  -  {s}", .{ e.extra, if (my_team == .attack) "ATTACK" else "DEFEND" });
@@ -457,6 +527,12 @@ fn buildCmd() game.Cmd {
     cmd.flash = keyPressed(.E);
     cmd.dash = keyPressed(.C);
     if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
+    for (state.equip_pending, 0..) |pending, wi| {
+        if (!pending) continue;
+        cmd.equip = .{ @intCast(wi), state.loadout[wi] };
+        state.equip_pending[wi] = false;
+        break;
+    }
 
     const shop_open = state.ui.buy_open and g.phase == .buy;
     if (shop_open or (state.debug_ads and state.pending_buy != null and g.phase == .buy)) {
@@ -517,6 +593,8 @@ export fn frame() void {
             .hard => .easy,
         };
     }
+    if ((!ui.started or ui.paused) and keyPressed(.V)) ui.collection_open = !ui.collection_open;
+    if (ui.collection_open and keyPressed(.ESCAPE)) ui.collection_open = false;
     if (ui.paused) {
         const big = key(.LEFT_SHIFT) or key(.RIGHT_SHIFT);
         const step: f32 = if (big) 0.1 else 0.01;
@@ -576,7 +654,16 @@ export fn frame() void {
         if (!ui.paused) {
             if (keyPressed(.B)) ui.buy_open = !ui.buy_open;
             ui.scoreboard = key(.TAB);
+            // inspect (Y); firing, aiming or switching cancels it
+            if (keyPressed(.Y) and state.inspect_t <= 0 and me.alive and me.reload_t <= 0) {
+                state.inspect_len = if (skins.get(me.skins[@intFromEnum(me.weapon())]).flourish) 2.6 else 2.0;
+                state.inspect_t = state.inspect_len;
+                audio.play(.inspect, 0.5, 0);
+            }
+            if (state.mouse_l or state.mouse_r or keyPressed(._1) or keyPressed(._2) or keyPressed(._3) or me.reload_t > 0) state.inspect_t = 0;
         }
+        if (state.inspect_t > 0) state.inspect_t = @max(0, state.inspect_t - dt);
+        if (state.inspect_t <= 0) state.inspect_len = 0;
         if (g.phase != .buy and getenv("ZIGRANT_DEBUG_SHOP") == null) ui.buy_open = false;
         // the shop uses a free cursor; gameplay uses a locked one
         if (!ui.paused and !state.autopilot) {
@@ -649,6 +736,7 @@ export fn frame() void {
         .fps = fpsUpdate(dt).fps,
         .frame_ms = fps_state.ms,
         .practice = state.mode == .practice,
+        .loadout = state.loadout,
         .status = state.status_buf[0..state.status_len],
     };
     var world: *const game.Game = &state.title_world;
@@ -671,6 +759,8 @@ export fn frame() void {
             .viewer = state.spectate,
             .show_viewmodel = va.alive,
             .bob = state.bob,
+            .inspect = if (state.spectate == state.net.agent and state.inspect_len > 0) 1 - state.inspect_t / state.inspect_len else 0,
+            .inspect_flourish = skins.get(va.skins[@intFromEnum(va.weapon())]).flourish,
             .my_team = my_team,
             .time = state.time,
         };
@@ -734,6 +824,16 @@ export fn event(ev: [*c]const sapp.Event) void {
             if (k < state.keys.len) state.keys[k] = false;
         },
         .MOUSE_DOWN => {
+            if (ui.collection_open) {
+                if (e.mouse_button == .LEFT) switch (hud.collectionHit(e.mouse_x, e.mouse_y)) {
+                    .none => {},
+                    .close => ui.collection_open = false,
+                    .weapon => |wi| ui.coll_weapon = wi,
+                    .skin => |si| equipSkin(@enumFromInt(ui.coll_weapon), si),
+                    .skin_all => |si| for (std.enums.values(wpn.WeaponId)) |wid| equipSkin(wid, si),
+                };
+                return;
+            }
             if (!ui.started or (state.net_active and (state.net.state == .timed_out or state.net.state == .rejected))) {
                 ui.started = true;
                 startSession();
@@ -769,7 +869,7 @@ export fn event(ev: [*c]const sapp.Event) void {
             .RIGHT => state.mouse_r = false,
             else => {},
         },
-        .MOUSE_MOVE => if (sapp.mouseLocked()) {
+        .MOUSE_MOVE => if (sapp.mouseLocked() and !ui.collection_open) {
             state.mouse_dx += e.mouse_dx;
             state.mouse_dy += e.mouse_dy;
         } else {
@@ -838,6 +938,7 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
     if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
+    if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
         // screenshot aid: buy the named weapon and hold aim
         state.debug_ads = true;

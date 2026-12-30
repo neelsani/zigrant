@@ -136,6 +136,8 @@ fn writeCmd(w: *Writer, c: Cmd) void {
     w.u16_(b);
     w.u8_(if (c.switch_slot) |s| @as(u8, @intFromEnum(s)) + 1 else 0);
     w.u8_(if (c.buy) |i| i + 1 else 0);
+    w.u8_(if (c.equip) |e| e[0] +% 1 else 0);
+    w.u8_(if (c.equip) |e| e[1] else 0);
     w.f32_(c.view_tick);
 }
 
@@ -167,6 +169,9 @@ fn readCmd(r: *Reader, seq: u32) Cmd {
     };
     const buy = r.u8_();
     c.buy = if (buy > 0 and buy <= wpn.shop.len) buy - 1 else null;
+    const ew = r.u8_();
+    const es = r.u8_();
+    c.equip = if (ew > 0) .{ ew - 1, es } else null;
     c.view_tick = r.f32_();
     return c;
 }
@@ -231,6 +236,8 @@ pub const AgentState = struct {
     primary: ?wpn.WeaponId = null,
     secondary: wpn.WeaponId = .sting,
     slot: wpn.Slot = .secondary,
+    /// skin of the held weapon
+    skin: u8 = 0,
     death_t: f32 = 0,
     kills: u32 = 0,
     deaths: u32 = 0,
@@ -406,6 +413,7 @@ pub fn writeSnapshot(w: *Writer, g: *const Game, you: u8, meta: SnapshotMeta) vo
         w.u8_(weaponByte(a.primary));
         w.u8_(@intFromEnum(a.secondary));
         w.u8_(@intFromEnum(a.slot));
+        w.u8_(a.skins[@intFromEnum(a.weapon())]);
         w.qu8(a.death_t, 12);
         w.u8_(@intCast(@min(a.kills, 255)));
         w.u8_(@intCast(@min(a.deaths, 255)));
@@ -567,6 +575,7 @@ pub fn readSnapshot(r: *Reader, s: *Snapshot) bool {
         a.primary = byteWeapon(r.u8_());
         a.secondary = byteWeapon(r.u8_()) orelse .sting;
         a.slot = slotFromByte(r.u8_());
+        a.skin = r.u8_();
         a.death_t = r.qu8(12);
         a.kills = r.u8_();
         a.deaths = r.u8_();
