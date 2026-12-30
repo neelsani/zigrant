@@ -68,6 +68,8 @@ const state = struct {
     var mouse_l_pressed = false;
     /// a click that hasn't reached a sim tick yet (fast taps press+release in one frame)
     var fire_latch = false;
+    /// shop item clicked, sent with the next command
+    var pending_buy: ?u8 = null;
     var mouse_dx: f32 = 0;
     var mouse_dy: f32 = 0;
 
@@ -205,7 +207,7 @@ const TITLE_X: f32 = -24;
 const TITLE_Z: f32 = -22;
 
 fn setupTitleLineup(g: *game.Game) void {
-    const loadout = [_]wpn.WeaponId{ .hornet, .warden, .longshot, .warden, .brawler };
+    const loadout = [_]wpn.WeaponId{ .vesper, .halberd, .longshot, .mistral, .brawler };
     g.num_agents = loadout.len;
     for (loadout, 0..) |w, i| {
         const a = &g.agents[i];
@@ -218,7 +220,7 @@ fn setupTitleLineup(g: *game.Game) void {
         a.pitch = -0.08 - 0.05 * @abs(fi - 2);
         a.crouch = if (i == 4) 0.6 else 0;
         a.on_ground = true;
-        if (w == .brawler) {
+        if (wpn.get(w).slot == .secondary) {
             a.primary = null;
             a.secondary = w;
             a.slot = .secondary;
@@ -316,12 +318,14 @@ fn spatial(pos: Vec3, eye: Vec3, yaw: f32) struct { gain: f32, pan: f32 } {
 }
 
 fn shotSound(w: wpn.WeaponId) audio.Sound {
-    return switch (w) {
-        .sting => .shot_pistol,
-        .brawler => .shot_heavy,
-        .hornet => .shot_smg,
-        .warden => .shot_rifle,
-        .longshot => .shot_sniper,
+    const def = wpn.get(w);
+    return switch (def.category) {
+        .melee => .shot_pistol,
+        .sidearm => if (def.brackets[0].body >= 39 or def.pellets > 1) .shot_heavy else .shot_pistol,
+        .smg => .shot_smg,
+        .shotgun => .shot_heavy,
+        .rifle, .heavy => .shot_rifle,
+        .sniper => .shot_sniper,
     };
 }
 
@@ -455,16 +459,15 @@ fn buildCmd() game.Cmd {
 
     const shop_open = state.ui.buy_open and g.phase == .buy;
     if (shop_open) {
-        const digits = [_]sapp.Keycode{ ._1, ._2, ._3, ._4, ._5, ._6, ._7, ._8, ._9 };
-        for (digits, 0..) |d, i| {
-            if (keyPressed(d) and i < wpn.shop.len) cmd.buy = @intCast(i);
-        }
+        cmd.buy = state.pending_buy;
+        state.pending_buy = null;
     } else {
         // trackpad-friendly alternatives: J fires, K aims/scopes
         cmd.fire = state.mouse_l or state.fire_latch or key(.J);
         cmd.scope = state.mouse_r or key(.K);
         if (keyPressed(._1)) cmd.switch_slot = .primary;
         if (keyPressed(._2)) cmd.switch_slot = .secondary;
+        if (keyPressed(._3)) cmd.switch_slot = .melee;
     }
     return cmd;
 }
@@ -562,12 +565,7 @@ export fn frame() void {
             // scoped: scale by the zoom (tan ratio of the FOVs) times the
             // scoped multiplier, so 1.0 keeps the same feel at the crosshair
             var zoom: f32 = 1;
-            if (me.scoped) {
-                const aspect = sapp.widthf() / sapp.heightf();
-                const base_v = 2 * std.math.atan(@tan(BASE_HFOV * std.math.pi / 360.0) / aspect);
-                const zoom_v = if (w.zoom_fov > 0) w.zoom_fov * std.math.pi / 180.0 else base_v * 0.85;
-                zoom = @tan(zoom_v * 0.5) / @tan(base_v * 0.5) * ui.scoped_mult;
-            }
+            if (me.scoped) zoom = ui.scoped_mult / w.zoomAt(me.zoom_level);
             const sens = YAW_DEG_PER_COUNT * std.math.pi / 180.0 * ui.sensitivity * zoom;
             state.yaw = m.wrapAngle(state.yaw + state.mouse_dx * sens);
             state.pitch = m.clamp(state.pitch - state.mouse_dy * sens, -1.5, 1.5);
@@ -577,7 +575,12 @@ export fn frame() void {
             if (keyPressed(.B)) ui.buy_open = !ui.buy_open;
             ui.scoreboard = key(.TAB);
         }
-        if (g.phase != .buy) ui.buy_open = false;
+        if (g.phase != .buy and getenv("ZIGRANT_DEBUG_SHOP") == null) ui.buy_open = false;
+        // the shop uses a free cursor; gameplay uses a locked one
+        if (!ui.paused and !state.autopilot) {
+            if (ui.buy_open and sapp.mouseLocked()) sapp.lockMouse(false);
+            if (!ui.buy_open and !sapp.mouseLocked() and sapp.isvalid()) sapp.lockMouse(true);
+        }
 
         // fixed-rate simulation ticks
         const n = net.ticksDue(frame_dt);
@@ -652,7 +655,11 @@ export fn frame() void {
         world = g;
         const va = &g.agents[state.spectate];
         const w = wpn.get(va.weapon());
-        if (va.scoped and va.alive) vfov = if (w.zoom_fov > 0) w.zoom_fov else vfov * 0.85;
+        if (va.scoped and va.alive) {
+            // magnification divides tan(fov/2)
+            const z = w.zoomAt(va.zoom_level);
+            vfov = 2 * std.math.atan(@tan(vfov * std.math.pi / 360.0) / z) * 180 / std.math.pi;
+        }
         view = .{
             .eye = eye,
             .yaw = yaw,
@@ -736,6 +743,12 @@ export fn event(ev: [*c]const sapp.Event) void {
                 sapp.lockMouse(true);
                 return;
             }
+            if (ui.buy_open) {
+                if (e.mouse_button == .LEFT) {
+                    if (hud.buyItemAt(e.mouse_x, e.mouse_y)) |i| state.pending_buy = i;
+                }
+                return;
+            }
             // re-lock if the OS dropped the lock, but still treat it as a shot
             if (!sapp.mouseLocked()) sapp.lockMouse(true);
             if (state.debug_input) std.log.info("mouse down: button={s} locked={}", .{ @tagName(e.mouse_button), sapp.mouseLocked() });
@@ -757,6 +770,9 @@ export fn event(ev: [*c]const sapp.Event) void {
         .MOUSE_MOVE => if (sapp.mouseLocked()) {
             state.mouse_dx += e.mouse_dx;
             state.mouse_dy += e.mouse_dy;
+        } else {
+            ui.mouse_x = e.mouse_x;
+            ui.mouse_y = e.mouse_y;
         },
         .UNFOCUSED => if (ui.started and !state.autopilot) {
             ui.paused = true;
@@ -819,6 +835,7 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
     if (getenv("ZIGRANT_PERF") != null) state.perf = true;
     if (getenv("ZIGRANT_DEBUG_INPUT") != null) state.debug_input = true;
+    if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
 
     sapp.run(.{
         .init_cb = init,

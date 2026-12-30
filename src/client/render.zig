@@ -807,7 +807,7 @@ pub const Renderer = struct {
         const a = &g.agents[view.viewer.?];
         if (!a.alive) return;
         const w = wpn.get(a.weapon());
-        if (a.scoped and w.zoom_fov > 0) return;
+        if (a.scoped and w.hasScope()) return;
 
         const fwd = r.fwd;
         const right = m.rightFromYaw(view.yaw);
@@ -824,7 +824,7 @@ pub const Renderer = struct {
         const bob_x = @sin(view.bob) * 0.01;
         const bob_y = @abs(@cos(view.bob)) * 0.01;
         const ads = a.scoped;
-        const pistol = w.slot == .secondary;
+        const pistol = w.slot != .primary;
         const side: f32 = if (ads) 0.0 else if (pistol) 0.13 else 0.15;
         const down: f32 = if (ads) -0.105 else if (pistol) -0.15 else -0.165;
         const ahead: f32 = if (pistol) 0.46 else 0.38;

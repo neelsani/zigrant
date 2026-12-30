@@ -29,12 +29,34 @@ pub const GunInfo = struct {
 };
 
 pub fn gunInfo(id: wpn.WeaponId) GunInfo {
-    return switch (id) {
-        .sting => .{ .muzzle = V(0, 0.036, -0.17), .support = V(-0.012, -0.045, 0.005), .two_handed_pistol = true },
-        .brawler => .{ .muzzle = V(0, 0.042, -0.21), .support = V(-0.012, -0.05, 0.005), .two_handed_pistol = true },
-        .hornet => .{ .muzzle = V(0, 0.05, -0.37), .support = V(0, -0.035, -0.21), .two_handed_pistol = false },
-        .warden => .{ .muzzle = V(0, 0.052, -0.66), .support = V(0, -0.0, -0.33), .two_handed_pistol = false },
-        .longshot => .{ .muzzle = V(0, 0.05, -0.99), .support = V(0, -0.005, -0.42), .two_handed_pistol = false },
+    const P = struct {
+        fn pistol(len: f32) GunInfo {
+            return .{ .muzzle = V(0, 0.038, -len), .support = V(-0.012, -0.045, 0.005), .two_handed_pistol = true };
+        }
+        fn long(len: f32, support_z: f32) GunInfo {
+            return .{ .muzzle = V(0, 0.052, -len), .support = V(0, -0.01, -support_z), .two_handed_pistol = false };
+        }
+    };
+    return switch (wpn.get(id).model) {
+        .knife => .{ .muzzle = V(0, 0.0, -0.2), .support = V(-0.05, -0.08, 0.1), .two_handed_pistol = true },
+        .pistol => P.pistol(0.17),
+        .machine_pistol => P.pistol(0.2),
+        .pocket_shotgun => P.pistol(0.19),
+        .long_pistol => P.pistol(0.29),
+        .revolver => P.pistol(0.21),
+        .smg_compact => P.long(0.37, 0.21),
+        .smg => P.long(0.5, 0.22),
+        .pump => P.long(0.66, 0.36),
+        .auto_shotgun => P.long(0.6, 0.3),
+        .burst_rifle => P.long(0.58, 0.3),
+        .marksman => P.long(0.72, 0.33),
+        .rifle_supp => P.long(0.78, 0.33),
+        .rifle => P.long(0.66, 0.33),
+        .sniper_light => P.long(0.86, 0.4),
+        .sniper_double => P.long(0.86, 0.4),
+        .sniper_heavy => P.long(0.99, 0.42),
+        .lmg_light => P.long(0.78, 0.36),
+        .lmg_heavy => P.long(0.86, 0.38),
     };
 }
 
@@ -70,112 +92,222 @@ fn rb(b: *Builder, c: Vec3, h: Vec3, r: f32, s: Surface) void {
 }
 
 pub fn buildGun(b: *Builder, id: wpn.WeaponId, accent: [3]f32) void {
+    _ = accent;
     const w = wpn.get(id);
     const tone = w.color;
-    switch (id) {
-        .sting => {
-            const dark = steel(0x26292D);
-            rb(b, V(0, 0.036, -0.062), V(0.016, 0.019, 0.1), 0.006, dark); // slide
-            rb(b, V(0, 0.01, -0.07), V(0.0145, 0.012, 0.085), 0.005, polymer(0x3B3F45));
-            {
-                const s = push(b, Mat4.translate(V(0, -0.045, 0.012)).mul(Mat4.rotX(0.28)));
-                rb(b, .zero, V(0.015, 0.055, 0.021), 0.007, polymer(0x33363B));
-                b.xf = s;
-            }
-            rb(b, V(0, -0.008, -0.032), V(0.004, 0.012, 0.022), 0.003, dark);
-            rb(b, V(0, 0.058, -0.152), V(0.0025, 0.004, 0.003), 0.001, glow(.{ 0.4, 1.0, 0.5 }));
-            rb(b, V(0, 0.057, 0.03), V(0.01, 0.004, 0.004), 0.001, dark);
-            barrel(b, 0, 0.036, -0.162, 0.008, 0.006, steel(0x111214), 8);
+    switch (w.model) {
+        .knife => {
+            const blade_s: Surface = .{ .color = hex(0xB8BCC2), .material = .painted, .roughness = 0.18, .metal = 1 };
+            rb(b, V(0, 0.0, -0.1), V(0.0025, 0.016, 0.085), 0.0015, blade_s);
+            rb(b, V(0, 0.006, -0.188), V(0.0024, 0.009, 0.012), 0.0015, blade_s);
+            rb(b, V(0, 0.0, 0.0), V(0.01, 0.024, 0.012), 0.003, steel(0x2A2B2E)); // guard
+            rb(b, V(0, -0.002, 0.06), V(0.011, 0.014, 0.05), 0.006, polymer(0x24262A));
+            rb(b, V(0, 0.0, -0.1), V(0.0028, 0.002, 0.08), 0.0008, glow(.{ 0.3, 0.9, 1.0 }));
         },
-        .brawler => {
+        .pistol => pistolBase(b, tone, 0.1, false),
+        .machine_pistol => {
+            pistolBase(b, tone, 0.11, false);
+            rb(b, V(0, -0.11, 0.012), V(0.012, 0.03, 0.018), 0.004, polymer(0x1C1E20)); // extended mag
+            barrel(b, 0, 0.036, -0.175, 0.03, 0.011, steel(0x1A1B1D), 10); // compensator
+        },
+        .pocket_shotgun => {
+            const dark = steel(0x2A2826);
+            barrel(b, -0.009, 0.032, -0.02, 0.17, 0.0105, dark, 10);
+            barrel(b, 0.009, 0.032, -0.02, 0.17, 0.0105, dark, 10);
+            rb(b, V(0, 0.032, -0.01), V(0.022, 0.016, 0.03), 0.006, steel(0x34322E));
+            {
+                const sv = push(b, Mat4.translate(V(0, -0.035, 0.03)).mul(Mat4.rotX(0.35)));
+                rb(b, .zero, V(0.015, 0.05, 0.02), 0.007, polymer(0x4A3A2C));
+                b.xf = sv;
+            }
+            rb(b, V(0, 0.032, -0.105), V(0.021, 0.013, 0.012), 0.004, paint(tone));
+        },
+        .long_pistol => {
+            pistolBase(b, tone, 0.1, false);
+            barrel(b, 0, 0.036, -0.17, 0.12, 0.0135, steel(0x1F2022), 12); // suppressor
+        },
+        .revolver => {
             const dark = steel(0x2B2C2E);
             rb(b, V(0, 0.042, -0.075), V(0.019, 0.024, 0.128), 0.007, dark);
             rb(b, V(0, 0.042, -0.075), V(0.0195, 0.006, 0.11), 0.002, .{ .color = tone, .material = .painted, .roughness = 0.25, .metal = 1 });
             rb(b, V(0, 0.01, -0.08), V(0.017, 0.013, 0.1), 0.005, steel(0x3A3B3E));
             {
-                const s = push(b, Mat4.translate(V(0, -0.05, 0.016)).mul(Mat4.rotX(0.22)));
+                const sv = push(b, Mat4.translate(V(0, -0.05, 0.016)).mul(Mat4.rotX(0.22)));
                 rb(b, .zero, V(0.017, 0.06, 0.024), 0.008, polymer(0x4A3A2C));
-                b.xf = s;
+                b.xf = sv;
             }
             rb(b, V(0, 0.07, -0.19), V(0.003, 0.005, 0.003), 0.001, glow(.{ 1.0, 0.7, 0.3 }));
             rb(b, V(0, 0.06, 0.05), V(0.006, 0.012, 0.01), 0.003, dark); // hammer
             barrel(b, 0, 0.042, -0.203, 0.01, 0.008, steel(0x141414), 8);
         },
-        .hornet => {
-            const body = paint(mesh.hex(0x2F3438));
-            rb(b, V(0, 0.045, -0.07), V(0.023, 0.04, 0.145), 0.008, body);
-            rb(b, V(0, 0.08, -0.08), V(0.012, 0.006, 0.11), 0.002, steel(0x1E2022)); // rail
-            rb(b, V(0, 0.03, -0.18), V(0.024, 0.028, 0.06), 0.008, paint(tone));
-            {
-                const s = push(b, Mat4.translate(V(0, -0.05, 0.01)).mul(Mat4.rotX(0.25)));
-                rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x24272A));
-                b.xf = s;
-            }
-            rb(b, V(0, -0.07, -0.11), V(0.013, 0.075, 0.019), 0.004, polymer(0x1C1E20)); // mag
-            barrel(b, 0, 0.05, -0.215, 0.15, 0.021, steel(0x2A2D30), 12); // shroud
-            // stock rails + butt
-            rb(b, V(0, 0.06, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
-            rb(b, V(0, 0.0, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
-            rb(b, V(0, 0.03, 0.22), V(0.016, 0.05, 0.012), 0.006, polymer(0x24272A));
-            // holo sight
-            rb(b, V(0, 0.1, -0.06), V(0.017, 0.016, 0.03), 0.004, steel(0x1A1B1D));
-            rb(b, V(0, 0.103, -0.06), V(0.011, 0.009, 0.031), 0.001, .{ .color = .{ 0.2, 0.3, 0.32 }, .material = .glass, .roughness = 0.05, .metal = 0.5 });
-            rb(b, V(0, 0.103, -0.06), V(0.0012, 0.0012, 0.032), 0.0005, glow(.{ 1.0, 0.2, 0.15 }));
-            _ = accent;
+        .smg_compact => smgBase(b, tone, 0.15, false),
+        .smg => smgBase(b, tone, 0.15, true),
+        .pump => {
+            const body = paint(mesh.hex(0x2E2B28));
+            rb(b, V(0, 0.045, -0.05), V(0.024, 0.04, 0.13), 0.008, body);
+            barrel(b, 0, 0.06, -0.18, 0.48, 0.014, steel(0x1A1A1B), 10);
+            barrel(b, 0, 0.03, -0.18, 0.4, 0.012, steel(0x252525), 10); // tube
+            rb(b, V(0, 0.032, -0.34), V(0.021, 0.022, 0.07), 0.008, paint(tone)); // pump
+            gripAndStock(b, tone, 0.012, true);
+            rb(b, V(0, 0.085, -0.62), V(0.002, 0.006, 0.003), 0.001, glow(.{ 1.0, 0.6, 0.2 }));
         },
-        .warden => {
-            const body = paint(mesh.hex(0x2C3033));
-            rb(b, V(0, 0.048, -0.07), V(0.024, 0.045, 0.17), 0.008, body);
-            rb(b, V(0, 0.054, -0.355), V(0.027, 0.033, 0.13), 0.01, .{ .color = tone, .material = .metal_ribbed, .roughness = 0.5, .metal = 0.3 });
-            rb(b, V(0, 0.096, -0.2), V(0.012, 0.006, 0.26), 0.002, steel(0x1B1D1F)); // rail
-            barrel(b, 0, 0.054, -0.485, 0.14, 0.011, steel(0x18191B), 10);
-            barrel(b, 0, 0.054, -0.6, 0.06, 0.017, steel(0x232528), 10); // muzzle brake
-            {
-                const s = push(b, Mat4.translate(V(0, -0.05, 0.01)).mul(Mat4.rotX(0.28)));
-                rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x222427));
-                b.xf = s;
-            }
-            {
-                const s = push(b, Mat4.translate(V(0, -0.05, -0.13)).mul(Mat4.rotX(-0.18)));
-                rb(b, .zero, V(0.014, 0.06, 0.028), 0.006, polymer(0x1D1F21));
-                rb(b, V(0, -0.075, -0.018), V(0.014, 0.03, 0.026), 0.006, polymer(0x1D1F21));
-                b.xf = s;
-            }
-            // stock
-            rb(b, V(0, 0.035, 0.18), V(0.021, 0.04, 0.09), 0.01, paint(tone));
-            rb(b, V(0, 0.02, 0.275), V(0.022, 0.06, 0.014), 0.008, polymer(0x1A1A1C));
-            // red-dot optic
-            barrel(b, 0, 0.132, -0.02, 0.1, 0.022, steel(0x17181A), 14);
-            rb(b, V(0, 0.105, -0.07), V(0.012, 0.012, 0.03), 0.003, steel(0x17181A));
-            barrel(b, 0, 0.132, -0.0, 0.002, 0.018, .{ .color = .{ 0.15, 0.25, 0.3 }, .material = .glass, .roughness = 0.05, .metal = 0.6 }, 14);
-            rb(b, V(0, 0.132, -0.05), V(0.0015, 0.0015, 0.0015), 0.0007, glow(.{ 1.0, 0.15, 0.1 }));
+        .auto_shotgun => {
+            const body = paint(mesh.hex(0x2A2C2E));
+            rb(b, V(0, 0.05, -0.08), V(0.028, 0.048, 0.17), 0.01, body);
+            barrel(b, 0, 0.06, -0.25, 0.35, 0.016, steel(0x1A1A1B), 10);
+            rb(b, V(0, 0.04, -0.32), V(0.026, 0.03, 0.09), 0.008, paint(tone));
+            barrel(b, 0, -0.04, -0.1, 0.06, 0.05, polymer(0x1D1E20), 16); // drum
+            gripAndStock(b, tone, 0.01, true);
+            redDot(b, 0.12, -0.04);
         },
-        .longshot => {
-            const body = paint(mesh.hex(0x30302E));
-            rb(b, V(0, 0.045, -0.1), V(0.025, 0.042, 0.2), 0.009, body);
-            rb(b, V(0, 0.04, -0.4), V(0.026, 0.03, 0.12), 0.01, paint(tone));
-            barrel(b, 0, 0.05, -0.52, 0.42, 0.013, steel(0x1B1C1E), 10);
-            barrel(b, 0, 0.05, -0.9, 0.09, 0.02, steel(0x232528), 10);
-            {
-                const s = push(b, Mat4.translate(V(0, -0.05, 0.01)).mul(Mat4.rotX(0.3)));
-                rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x262624));
-                b.xf = s;
-            }
-            rb(b, V(0, -0.035, -0.12), V(0.014, 0.035, 0.035), 0.006, polymer(0x1B1B1A));
-            rb(b, V(0, 0.03, 0.2), V(0.022, 0.05, 0.12), 0.012, paint(tone));
-            rb(b, V(0, 0.02, 0.325), V(0.023, 0.065, 0.014), 0.008, polymer(0x1A1A1C));
-            // scope
-            barrel(b, 0, 0.125, 0.04, 0.4, 0.024, steel(0x151617), 16);
-            barrel(b, 0, 0.125, -0.26, 0.11, 0.033, steel(0x151617), 16);
-            barrel(b, 0, 0.125, 0.06, 0.06, 0.03, steel(0x151617), 16);
-            barrel(b, 0, 0.125, -0.371, 0.002, 0.029, .{ .color = .{ 0.25, 0.45, 0.6 }, .material = .glass, .roughness = 0.03, .metal = 0.7 }, 16);
-            rb(b, V(0, 0.09, -0.14), V(0.01, 0.015, 0.012), 0.003, steel(0x151617));
-            rb(b, V(0, 0.09, 0.0), V(0.01, 0.015, 0.012), 0.003, steel(0x151617));
-            // folded bipod
+        .burst_rifle => {
+            rifleBase(b, tone, 0.46, 0.0);
+            rb(b, V(0, 0.1, -0.05), V(0.014, 0.014, 0.05), 0.003, steel(0x17181A));
+            rb(b, V(0, 0.115, -0.05), V(0.009, 0.006, 0.051), 0.001, glow(.{ 0.3, 1.0, 0.6 }));
+        },
+        .marksman => {
+            rifleBase(b, tone, 0.6, 0.0);
+            scope(b, 0.13, 0.03, 0.3, 0.02);
+        },
+        .rifle_supp => {
+            rifleBase(b, tone, 0.52, 0.0);
+            barrel(b, 0, 0.054, -0.6, 0.18, 0.02, steel(0x1E1F22), 12); // suppressor
+            redDot(b, 0.132, -0.02);
+        },
+        .rifle => {
+            rifleBase(b, tone, 0.6, 0.06);
+            redDot(b, 0.132, -0.02);
+        },
+        .sniper_light => {
+            sniperBase(b, tone, 0.74, false);
+            scope(b, 0.125, 0.04, 0.3, 0.021);
+        },
+        .sniper_double => {
+            sniperBase(b, tone, 0.74, true);
+            scope(b, 0.13, 0.04, 0.32, 0.024);
+        },
+        .sniper_heavy => {
+            sniperBase(b, tone, 0.9, false);
+            scope(b, 0.125, 0.06, 0.4, 0.026);
             rb(b, V(0.012, 0.0, -0.55), V(0.004, 0.004, 0.1), 0.002, steel(0x1E1F21));
             rb(b, V(-0.012, 0.0, -0.55), V(0.004, 0.004, 0.1), 0.002, steel(0x1E1F21));
         },
+        .lmg_light, .lmg_heavy => {
+            const heavy = w.model == .lmg_heavy;
+            const body = paint(mesh.hex(0x2C2D2B));
+            rb(b, V(0, 0.05, -0.08), V(0.03, 0.05, 0.2), 0.01, body);
+            const shroud_len: f32 = if (heavy) 0.42 else 0.34;
+            barrel(b, 0, 0.055, -0.28, shroud_len, if (heavy) @as(f32, 0.03) else 0.024, .{ .color = tone, .material = .metal_ribbed, .roughness = 0.5, .metal = 0.4 }, 14);
+            barrel(b, 0, 0.055, -0.28 - shroud_len, 0.08, 0.012, steel(0x18191B), 10);
+            rb(b, V(0, -0.04, -0.12), V(0.035, if (heavy) @as(f32, 0.05) else 0.04, 0.06), 0.008, polymer(0x2A3024)); // ammo box
+            rb(b, V(0, 0.11, -0.06), V(0.024, 0.012, 0.09), 0.004, steel(0x1E1F21)); // top cover
+            gripAndStock(b, tone, 0.01, false);
+            rb(b, V(0.016, 0.0, -0.6), V(0.004, 0.004, 0.09), 0.002, steel(0x1E1F21));
+            rb(b, V(-0.016, 0.0, -0.6), V(0.004, 0.004, 0.09), 0.002, steel(0x1E1F21));
+        },
     }
+}
+
+fn pistolBase(b: *Builder, tone: [3]f32, slide_half: f32, _: bool) void {
+    const dark = steel(0x26292D);
+    rb(b, V(0, 0.036, -0.062), V(0.016, 0.019, slide_half), 0.006, dark); // slide
+    rb(b, V(0, 0.036, -0.062), V(0.0165, 0.004, slide_half * 0.8), 0.002, paint(tone));
+    rb(b, V(0, 0.01, -0.07), V(0.0145, 0.012, 0.085), 0.005, polymer(0x3B3F45));
+    {
+        const sv = push(b, Mat4.translate(V(0, -0.045, 0.012)).mul(Mat4.rotX(0.28)));
+        rb(b, .zero, V(0.015, 0.055, 0.021), 0.007, polymer(0x33363B));
+        b.xf = sv;
+    }
+    rb(b, V(0, -0.008, -0.032), V(0.004, 0.012, 0.022), 0.003, dark);
+    rb(b, V(0, 0.058, -0.152), V(0.0025, 0.004, 0.003), 0.001, glow(.{ 0.4, 1.0, 0.5 }));
+    rb(b, V(0, 0.057, 0.03), V(0.01, 0.004, 0.004), 0.001, dark);
+    barrel(b, 0, 0.036, -0.162, 0.008, 0.006, steel(0x111214), 8);
+}
+
+fn smgBase(b: *Builder, tone: [3]f32, half: f32, suppressed: bool) void {
+    const body = paint(mesh.hex(0x2F3438));
+    rb(b, V(0, 0.045, -0.07), V(0.023, 0.04, half), 0.008, body);
+    rb(b, V(0, 0.08, -0.08), V(0.012, 0.006, 0.11), 0.002, steel(0x1E2022)); // rail
+    rb(b, V(0, 0.03, -0.18), V(0.024, 0.028, 0.06), 0.008, paint(tone));
+    {
+        const sv = push(b, Mat4.translate(V(0, -0.05, 0.01)).mul(Mat4.rotX(0.25)));
+        rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x24272A));
+        b.xf = sv;
+    }
+    rb(b, V(0, -0.07, -0.11), V(0.013, 0.075, 0.019), 0.004, polymer(0x1C1E20)); // mag
+    barrel(b, 0, 0.05, -0.215, 0.15, 0.021, steel(0x2A2D30), 12); // shroud
+    if (suppressed) barrel(b, 0, 0.05, -0.36, 0.14, 0.019, steel(0x1E1F22), 12);
+    rb(b, V(0, 0.06, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
+    rb(b, V(0, 0.0, 0.13), V(0.006, 0.006, 0.08), 0.003, steel(0x1E2022));
+    rb(b, V(0, 0.03, 0.22), V(0.016, 0.05, 0.012), 0.006, polymer(0x24272A));
+    rb(b, V(0, 0.1, -0.06), V(0.017, 0.016, 0.03), 0.004, steel(0x1A1B1D));
+    rb(b, V(0, 0.103, -0.06), V(0.011, 0.009, 0.031), 0.001, .{ .color = .{ 0.2, 0.3, 0.32 }, .material = .glass, .roughness = 0.05, .metal = 0.5 });
+    rb(b, V(0, 0.103, -0.06), V(0.0012, 0.0012, 0.032), 0.0005, glow(.{ 1.0, 0.2, 0.15 }));
+}
+
+fn gripAndStock(b: *Builder, tone: [3]f32, grip_z: f32, wood: bool) void {
+    {
+        const sv = push(b, Mat4.translate(V(0, -0.05, grip_z)).mul(Mat4.rotX(0.28)));
+        rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x222427));
+        b.xf = sv;
+    }
+    const stock: Surface = if (wood) .{ .color = .{ 0.33, 0.22, 0.13 }, .material = .painted, .roughness = 0.6, .metal = 0 } else paint(tone);
+    rb(b, V(0, 0.035, 0.18), V(0.021, 0.04, 0.09), 0.01, stock);
+    rb(b, V(0, 0.02, 0.275), V(0.022, 0.06, 0.014), 0.008, polymer(0x1A1A1C));
+}
+
+fn rifleBase(b: *Builder, tone: [3]f32, barrel_end: f32, brake: f32) void {
+    const body = paint(mesh.hex(0x2C3033));
+    rb(b, V(0, 0.048, -0.07), V(0.024, 0.045, 0.17), 0.008, body);
+    rb(b, V(0, 0.054, -0.355), V(0.027, 0.033, 0.13), 0.01, .{ .color = tone, .material = .metal_ribbed, .roughness = 0.5, .metal = 0.3 });
+    rb(b, V(0, 0.096, -0.2), V(0.012, 0.006, 0.26), 0.002, steel(0x1B1D1F)); // rail
+    barrel(b, 0, 0.054, -0.485, barrel_end - 0.485, 0.011, steel(0x18191B), 10);
+    if (brake > 0) barrel(b, 0, 0.054, -barrel_end, brake, 0.017, steel(0x232528), 10);
+    {
+        const sv = push(b, Mat4.translate(V(0, -0.05, -0.13)).mul(Mat4.rotX(-0.18)));
+        rb(b, .zero, V(0.014, 0.06, 0.028), 0.006, polymer(0x1D1F21)); // mag
+        rb(b, V(0, -0.075, -0.018), V(0.014, 0.03, 0.026), 0.006, polymer(0x1D1F21));
+        b.xf = sv;
+    }
+    gripAndStock(b, tone, 0.01, false);
+}
+
+fn sniperBase(b: *Builder, tone: [3]f32, barrel_end: f32, double: bool) void {
+    const body = paint(mesh.hex(0x30302E));
+    rb(b, V(0, 0.045, -0.1), V(0.025, 0.042, 0.2), 0.009, body);
+    rb(b, V(0, 0.04, -0.4), V(0.026, 0.03, 0.12), 0.01, paint(tone));
+    if (double) {
+        barrel(b, -0.011, 0.05, -0.52, barrel_end - 0.52, 0.011, steel(0x1B1C1E), 10);
+        barrel(b, 0.011, 0.05, -0.52, barrel_end - 0.52, 0.011, steel(0x1B1C1E), 10);
+    } else {
+        barrel(b, 0, 0.05, -0.52, barrel_end - 0.52, 0.013, steel(0x1B1C1E), 10);
+        barrel(b, 0, 0.05, -barrel_end, 0.09, 0.02, steel(0x232528), 10);
+    }
+    {
+        const sv = push(b, Mat4.translate(V(0, -0.05, 0.01)).mul(Mat4.rotX(0.3)));
+        rb(b, .zero, V(0.016, 0.055, 0.022), 0.008, polymer(0x262624));
+        b.xf = sv;
+    }
+    rb(b, V(0, -0.035, -0.12), V(0.014, 0.035, 0.035), 0.006, polymer(0x1B1B1A));
+    rb(b, V(0, 0.03, 0.2), V(0.022, 0.05, 0.12), 0.012, paint(tone));
+    rb(b, V(0, 0.02, 0.325), V(0.023, 0.065, 0.014), 0.008, polymer(0x1A1A1C));
+}
+
+fn scope(b: *Builder, y: f32, z0: f32, len: f32, r: f32) void {
+    const s = steel(0x151617);
+    barrel(b, 0, y, z0, len, r, s, 16);
+    barrel(b, 0, y, z0 - len + 0.1, 0.1, r * 1.35, s, 16);
+    barrel(b, 0, y, z0 + 0.02, 0.05, r * 1.25, s, 16);
+    barrel(b, 0, y, z0 - len - 0.001, 0.002, r * 1.2, .{ .color = .{ 0.25, 0.45, 0.6 }, .material = .glass, .roughness = 0.03, .metal = 0.7 }, 16);
+    rb(b, V(0, y - 0.035, z0 - len * 0.4), V(0.01, 0.015, 0.012), 0.003, s);
+    rb(b, V(0, y - 0.035, z0 - len * 0.85), V(0.01, 0.015, 0.012), 0.003, s);
+}
+
+fn redDot(b: *Builder, y: f32, z: f32) void {
+    barrel(b, 0, y, z, 0.1, 0.022, steel(0x17181A), 14);
+    rb(b, V(0, y - 0.027, z - 0.05), V(0.012, 0.012, 0.03), 0.003, steel(0x17181A));
+    barrel(b, 0, y, z + 0.02, 0.002, 0.018, .{ .color = .{ 0.15, 0.25, 0.3 }, .material = .glass, .roughness = 0.05, .metal = 0.6 }, 14);
+    rb(b, V(0, y, z - 0.03), V(0.0015, 0.0015, 0.0015), 0.0007, glow(.{ 1.0, 0.15, 0.1 }));
 }
 
 // ---------------------------------------------------------------------------

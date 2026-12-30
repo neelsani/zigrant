@@ -251,6 +251,15 @@ pub const Server = struct {
         const a = &s.g.agents[c.agent];
         a.controller = if (req.autopilot) .bot else .human;
         if (req.name.len > 0) a.setName(req.name);
+        if (s.g.practice and a.controller == .human) {
+            // practice: you start with a clean loadout and unlimited money
+            a.credits = game.MAX_CREDITS;
+            a.primary = null;
+            a.secondary = .sting;
+            a.armor = 0;
+            a.slot = .secondary;
+            game.refillAmmo(a);
+        }
         log.info("'{s}' joined as agent {d} ({s})", .{ a.name(), c.agent, @tagName(a.team) });
         proto.writeAccept(&w, .{ .nonce = c.nonce, .agent = c.agent, .tick = s.g.tick });
         s.sock.send(&from, w.written());

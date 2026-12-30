@@ -162,6 +162,7 @@ fn readCmd(r: *Reader, seq: u32) Cmd {
     c.switch_slot = switch (s) {
         1 => .primary,
         2 => .secondary,
+        3 => .melee,
         else => null,
     };
     const buy = r.u8_();
@@ -247,8 +248,17 @@ pub const PrivateState = struct {
     on_ground: bool = true,
     dash_t: f32 = 0,
     dash: u8 = 0,
-    mag: [2]u16 = .{ 0, 0 },
-    reserve: [2]u16 = .{ 0, 0 },
+    mag: [3]u16 = .{ 0, 0, 1 },
+    reserve: [3]u16 = .{ 0, 0, 0 },
+    burst_left: u8 = 0,
+    burst_alt: bool = false,
+    spin: f32 = 0,
+    since_shot: f32 = 0,
+    tag_t: f32 = 0,
+    tag_mult: f32 = 1,
+    land_t: f32 = 0,
+    zoom_level: u8 = 0,
+    prev_alt: bool = false,
     fire_cd: f32 = 0,
     reload_t: f32 = 0,
     switch_t: f32 = 0,
@@ -315,6 +325,14 @@ fn writeVec(w: *Writer, v: Vec3) void {
 
 fn readVec(r: *Reader) Vec3 {
     return .{ .x = r.f32_(), .y = r.f32_(), .z = r.f32_() };
+}
+
+fn slotFromByte(b: u8) wpn.Slot {
+    return switch (b) {
+        0 => .primary,
+        2 => .melee,
+        else => .secondary,
+    };
 }
 
 fn weaponByte(w: ?wpn.WeaponId) u8 {
@@ -409,6 +427,15 @@ pub fn writeSnapshot(w: *Writer, g: *const Game, you: u8, meta: SnapshotMeta) vo
     w.u16_(a.mag[1]);
     w.u16_(a.reserve[0]);
     w.u16_(a.reserve[1]);
+    w.u8_(a.burst_left);
+    w.bool_(a.burst_alt);
+    w.f32_(a.spin);
+    w.f32_(a.since_shot);
+    w.f32_(a.tag_t);
+    w.f32_(a.tag_mult);
+    w.f32_(a.land_t);
+    w.u8_(a.zoom_level);
+    w.bool_(a.prev_alt);
     w.f32_(a.fire_cd);
     w.f32_(a.reload_t);
     w.f32_(a.switch_t);
@@ -539,7 +566,7 @@ pub fn readSnapshot(r: *Reader, s: *Snapshot) bool {
         a.armor = @floatFromInt(r.u8_());
         a.primary = byteWeapon(r.u8_());
         a.secondary = byteWeapon(r.u8_()) orelse .sting;
-        a.slot = if (r.u8_() == 0) .primary else .secondary;
+        a.slot = slotFromByte(r.u8_());
         a.death_t = r.qu8(12);
         a.kills = r.u8_();
         a.deaths = r.u8_();
@@ -556,8 +583,17 @@ pub fn readSnapshot(r: *Reader, s: *Snapshot) bool {
     p.on_ground = r.bool_();
     p.dash_t = r.f32_();
     p.dash = r.u8_();
-    p.mag = .{ r.u16_(), r.u16_() };
-    p.reserve = .{ r.u16_(), r.u16_() };
+    p.mag = .{ r.u16_(), r.u16_(), 1 };
+    p.reserve = .{ r.u16_(), r.u16_(), 0 };
+    p.burst_left = r.u8_();
+    p.burst_alt = r.bool_();
+    p.spin = r.f32_();
+    p.since_shot = r.f32_();
+    p.tag_t = r.f32_();
+    p.tag_mult = r.f32_();
+    p.land_t = r.f32_();
+    p.zoom_level = r.u8_();
+    p.prev_alt = r.bool_();
     p.fire_cd = r.f32_();
     p.reload_t = r.f32_();
     p.switch_t = r.f32_();
@@ -566,7 +602,7 @@ pub fn readSnapshot(r: *Reader, s: *Snapshot) bool {
     p.recoil_yaw = r.f32_();
     p.scoped = r.bool_();
     p.prev_fire = r.bool_();
-    p.slot = if (r.u8_() == 0) .primary else .secondary;
+    p.slot = slotFromByte(r.u8_());
     p.smokes = r.u8_();
     p.flashes = r.u8_();
     p.use_t = r.f32_();

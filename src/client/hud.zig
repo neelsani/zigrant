@@ -46,6 +46,9 @@ pub const UiState = struct {
     sensitivity: f32 = 0.4,
     scoped_mult: f32 = 1.0,
     difficulty: game.Difficulty = .normal,
+    /// cursor position (pixels) while the shop is open
+    mouse_x: f32 = -1,
+    mouse_y: f32 = -1,
 };
 
 const vf = @import("vfont.zig");
@@ -146,8 +149,8 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     const p = &g.agents[view.me];
     const view_agent = &g.agents[view.spectate];
 
-    // FPS counter (top right, always on)
-    text(W - tw(20) - 10 * S, 8 * S, .{ 150, 230, 150 }, "{d:>4.0} FPS {d:>5.2}MS", .{ view.fps, view.frame_ms });
+    // FPS / frame time / ping (top right, always on)
+    lbl(W - 14 * S, 10 * S, 4.2 * TS, MUTED4, .right, "{d:.0} FPS  {d:.2} MS  {d:.0} PING", .{ view.fps, view.frame_ms, view.ping_ms });
 
     if (!ui.started or view.status.len > 0) {
         drawTitle(ui, view.status);
@@ -157,14 +160,17 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
 
     // full screen overlays first
     if (inSmoke(g, view_agent.eye())) rect(0, 0, W, H, .{ 0.45, 0.42, 0.55, 0.92 });
-    if (view_agent.scoped and wpn.get(view_agent.weapon()).zoom_fov > 0 and view_agent.alive) drawScope();
+    if (view_agent.scoped and wpn.get(view_agent.weapon()).hasScope() and view_agent.alive) drawScope();
     if (ui.damage_t > 0) {
-        const a = ui.damage_t * 0.5;
-        const e = 60 * S;
-        rect(0, 0, W, e, .{ 0.8, 0, 0, a });
-        rect(0, H - e, W, e, .{ 0.8, 0, 0, a });
-        rect(0, 0, e, H, .{ 0.8, 0, 0, a });
-        rect(W - e, 0, e, H, .{ 0.8, 0, 0, a });
+        // soft red vignette from the edges
+        const a = m.clamp(ui.damage_t, 0, 1) * 0.45;
+        const e = 140 * S;
+        const red = [4]f32{ 0.75, 0.02, 0.02, a };
+        const clear = [4]f32{ 0.75, 0.02, 0.02, 0 };
+        rectV(0, 0, W, e, red, clear);
+        rectV(0, H - e, W, e, clear, red);
+        rectH(0, 0, e, H, red, clear);
+        rectH(W - e, 0, e, H, clear, red);
     }
 
     if (view_agent.alive) drawCrosshair(view_agent, ui);
@@ -175,24 +181,36 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     drawObjective(g, p, view);
 
     if (view.message_t > 0) {
-        textCentered(W * 0.5, H * 0.3, GOLD, "{s}", .{view.message});
+        // banner: fades in/out, thin accent lines above and below
+        const a = m.clamp(view.message_t * 2, 0, 1);
+        const bw = @max(lblWidth(9 * TS, view.message) + 120 * S, 420 * S);
+        const by = H * 0.26;
+        rectH(W * 0.5 - bw * 0.5, by, bw * 0.5, 54 * S, .{ 0.03, 0.04, 0.06, 0 }, .{ 0.03, 0.04, 0.06, 0.7 * a });
+        rectH(W * 0.5, by, bw * 0.5, 54 * S, .{ 0.03, 0.04, 0.06, 0.7 * a }, .{ 0.03, 0.04, 0.06, 0 });
+        rectH(W * 0.5 - bw * 0.5, by, bw * 0.5, 2 * S, .{ 1, 0.82, 0.4, 0 }, with(GOLD4, a));
+        rectH(W * 0.5, by, bw * 0.5, 2 * S, with(GOLD4, a), .{ 1, 0.82, 0.4, 0 });
+        lbl(W * 0.5, by + 16 * S, 9 * TS, with(WHITE4, a), .center, "{s}", .{view.message});
     }
 
+    const hint_y = H - 130 * S;
     if (view.practice) {
         if (!p.alive and g.phase != .match_end) {
-            textCentered(W * 0.5, H - 150 * S, WHITE, "RESTARTING...   (ENTER NOW)", .{});
-        } else if (g.phase == .buy) {
-            textCentered(W * 0.5, H - 150 * S, GREY, "ENTER TO SKIP BUY PHASE", .{});
-        } else {
-            text(10 * S, H - 24 * S, GREY, "ENTER  RESTART ROUND", .{});
+            lbl(W * 0.5, H * 0.42, 7 * TS, WHITE4, .center, "RESPAWNING", .{});
+            keyHint(W * 0.5, H * 0.42 + 34 * S, "ENTER", "NOW", .{});
+        } else if (g.phase == .buy and !ui.buy_open) {
+            keyHint(W * 0.5 - 120 * S, hint_y, "B", "SHOP", .{});
+            keyHint(W * 0.5 + 100 * S, hint_y, "ENTER", "START ROUND", .{});
+        } else if (g.phase != .buy) {
+            lbl(24 * S, H - 26 * S, 4.2 * TS, MUTED4, .left, "ENTER  RESTART ROUND", .{});
         }
     } else if (!p.alive and g.phase != .match_end) {
-        textCentered(W * 0.5, H - 150 * S, GREY, "SPECTATING {s}  (click to cycle)", .{g.agents[view.spectate].name()});
+        lbl(W * 0.5, H - 150 * S, 5 * TS, DIM4, .center, "SPECTATING {s}", .{g.agents[view.spectate].name()});
+        keyHint(W * 0.5, H - 124 * S, "LMB", "NEXT PLAYER", .{});
+    } else if (g.phase == .buy and !ui.buy_open) {
+        keyHint(W * 0.5, hint_y, "B", "OPEN SHOP", .{});
     }
-    text(W - tw(12) - 10 * S, H - 100 * S, GREY, "{d:>4.0} ms", .{view.ping_ms});
 
-    if (ui.buy_open and g.phase == .buy) drawBuyMenu(g, p);
-    if (g.phase == .buy and !ui.buy_open) textCentered(W * 0.5, H * 0.3 + 30 * S, WHITE, "Press B to open the shop", .{});
+    if (ui.buy_open and g.phase == .buy) drawBuyMenu(g, p, ui);
     if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g, view);
 
     if (ui.paused) {
@@ -254,19 +272,26 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
 
 fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {
     const w = wpn.get(a.weapon());
-    if (a.scoped and w.zoom_fov > 0) return;
+    if (a.scoped and w.hasScope()) return;
     const cx = W * 0.5;
     const cy = H * 0.5;
-    const move = m.clamp(a.vel.lenXZ() / game.RUN_SPEED, 0, 1);
-    const gap = (4 + @min(a.spray, 8) * 1.2 + move * w.move_spread * 300 + (if (a.on_ground) @as(f32, 0) else 10)) * S;
+    // static crosshair (movement / firing error indicators off, the usual
+    // competitive default) so it never hides where the first shot lands
+    const gap = 4 * S;
     const len = 6 * S;
-    const th = 2 * S;
-    const c: [4]f32 = .{ 0.3, 1, 0.5, 0.95 };
-    rect(cx - th * 0.5, cy - th * 0.5, th, th, c);
-    rect(cx + gap, cy - th * 0.5, len, th, c);
-    rect(cx - gap - len, cy - th * 0.5, len, th, c);
-    rect(cx - th * 0.5, cy + gap, th, len, c);
-    rect(cx - th * 0.5, cy - gap - len, th, len, c);
+    const th = @max(2, @round(1.6 * S));
+    const o = @max(1, @round(0.8 * S)); // outline
+    const c: [4]f32 = .{ 0.45, 1, 0.75, 1 };
+    const oc: [4]f32 = .{ 0, 0, 0, 0.55 };
+    const bars = [_][4]f32{
+        .{ cx + gap, cy - th * 0.5, len, th },
+        .{ cx - gap - len, cy - th * 0.5, len, th },
+        .{ cx - th * 0.5, cy + gap, th, len },
+        .{ cx - th * 0.5, cy - gap - len, th, len },
+        .{ cx - th * 0.5, cy - th * 0.5, th, th },
+    };
+    for (bars) |b| rect(b[0] - o, b[1] - o, b[2] + 2 * o, b[3] + 2 * o, oc);
+    for (bars) |b| rect(b[0], b[1], b[2], b[3], c);
     if (ui.hitmarker_t > 0) {
         const hc: [4]f32 = if (ui.hitmarker_head) .{ 1, 0.3, 0.2, 1 } else .{ 1, 1, 1, 1 };
         const d = 10 * S;
@@ -301,48 +326,297 @@ fn drawScope() void {
     rect(cx - 2 * S, cy - 2 * S, 4 * S, 4 * S, .{ 1, 0.2, 0.2, 1 });
 }
 
+// ---------------------------------------------------------------------------
+// HUD style: dark translucent chamfered panels, thin accent lines, a light
+// condensed vector font at a few fixed sizes.
+
+const Align = enum { left, center, right };
+const WHITE4 = [4]f32{ 0.96, 0.96, 0.97, 1 };
+const DIM4 = [4]f32{ 0.72, 0.74, 0.78, 1 };
+const MUTED4 = [4]f32{ 0.55, 0.57, 0.62, 0.9 };
+const ALLY4 = [4]f32{ 0.33, 0.9, 0.86, 1 };
+const ENEMY4 = [4]f32{ 1.0, 0.36, 0.33, 1 };
+const GOLD4 = [4]f32{ 1.0, 0.82, 0.4, 1 };
+const PANEL4 = [4]f32{ 0.03, 0.04, 0.06, 0.58 };
+
+fn lbl(x: f32, y: f32, size: f32, c: [4]f32, al: Align, comptime fmt: []const u8, args: anytype) void {
+    var buf: [160]u8 = undefined;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const st: vf.Style = .{ .size = size, .weight = 0.72, .tracking = 1.4, .color = c, .shadow = 0.5 };
+    switch (al) {
+        .left => vf.draw(x, y, st, str),
+        .center => vf.drawCentered(x, y, st, str),
+        .right => vf.drawRight(x, y, st, str),
+    }
+}
+
+fn lblWidth(size: f32, str: []const u8) f32 {
+    return vf.width(.{ .size = size, .weight = 0.72, .tracking = 1.4 }, str);
+}
+
+/// Panel with 45-degree cut top-left and bottom-right corners.
+fn chamfer(x: f32, y: f32, w: f32, h: f32, k: f32, c: [4]f32) void {
+    sgl.c4f(c[0], c[1], c[2], c[3]);
+    // left part with the top-left cut
+    sgl.v2f(x, y + k);
+    sgl.v2f(x + k, y);
+    sgl.v2f(x + k, y + h);
+    sgl.v2f(x, y + h);
+    // middle
+    sgl.v2f(x + k, y);
+    sgl.v2f(x + w - k, y);
+    sgl.v2f(x + w - k, y + h);
+    sgl.v2f(x + k, y + h);
+    // right part with the bottom-right cut
+    sgl.v2f(x + w - k, y);
+    sgl.v2f(x + w, y);
+    sgl.v2f(x + w, y + h - k);
+    sgl.v2f(x + w - k, y + h);
+}
+
+fn rectV(x: f32, y: f32, w: f32, h: f32, top: [4]f32, bottom: [4]f32) void {
+    sgl.c4f(top[0], top[1], top[2], top[3]);
+    sgl.v2f(x, y);
+    sgl.v2f(x + w, y);
+    sgl.c4f(bottom[0], bottom[1], bottom[2], bottom[3]);
+    sgl.v2f(x + w, y + h);
+    sgl.v2f(x, y + h);
+}
+
+fn with(c: [4]f32, a: f32) [4]f32 {
+    return .{ c[0], c[1], c[2], c[3] * a };
+}
+
+/// Small keycap + label, e.g. [F] HOLD TO PLANT. `cx` centers the pair.
+fn keyHint(cx: f32, y: f32, key: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [96]u8 = undefined;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const size = 5.2 * TS;
+    const kw = @max(lblWidth(size, key) + 12 * S, 22 * S);
+    const tw2 = lblWidth(size, str);
+    const total = kw + 10 * S + tw2;
+    const x = cx - total * 0.5;
+    const kh = 22 * S;
+    rect(x, y, kw, kh, .{ 0.92, 0.93, 0.95, 0.92 });
+    lbl(x + kw * 0.5, y + (kh - size) * 0.5, size, .{ 0.05, 0.06, 0.08, 1 }, .center, "{s}", .{key});
+    lbl(x + kw + 10 * S, y + (kh - size) * 0.5, size, DIM4, .left, "{s}", .{str});
+}
+
 fn drawTopBar(g: *const game.Game, view: *const View) void {
     const cx = W * 0.5;
     const my = g.agents[view.me].squad;
     const pt = g.agents[view.me].team;
-    const box_w = 120 * S;
-    rect(cx - box_w * 0.5, 8 * S, box_w, 52 * S, .{ 0, 0, 0, 0.55 });
-    rect(cx - box_w * 0.5 - 60 * S, 8 * S, 56 * S, 52 * S, .{ 0.1, 0.4, 0.45, 0.8 });
-    rect(cx + box_w * 0.5 + 4 * S, 8 * S, 56 * S, 52 * S, .{ 0.55, 0.15, 0.12, 0.8 });
-    textCentered(cx - box_w * 0.5 - 32 * S, 24 * S, WHITE, "{d}", .{g.score[my]});
-    textCentered(cx + box_w * 0.5 + 32 * S, 24 * S, WHITE, "{d}", .{g.score[~my]});
-
-    switch (g.phase) {
-        .planted => {
-            textCentered(cx, 14 * S, RED, "CHARGE", .{});
-            textCentered(cx, 34 * S, RED, "{d:.1}", .{@max(g.phase_t, 0)});
-        },
-        else => {
-            const t = @max(g.phase_t, 0);
-            const mins: u32 = @intFromFloat(@floor(t / 60));
-            const secs: u32 = @intFromFloat(@floor(@mod(t, 60)));
-            const label: []const u8 = switch (g.phase) {
-                .buy => "BUY",
-                .round_end => "END",
-                .match_end => "FINAL",
-                else => if (pt == .attack) "ATTACK" else "DEFEND",
-            };
-            textCentered(cx, 14 * S, GREY, "{s}", .{label});
-            textCentered(cx, 34 * S, WHITE, "{d}:{d:0>2}", .{ mins, secs });
-        },
+    const y = 10 * S;
+    const tw_ = 132 * S;
+    const h = 50 * S;
+    // timer
+    chamfer(cx - tw_ * 0.5, y, tw_, h, 10 * S, PANEL4);
+    if (g.phase == .planted) {
+        const pulse = 0.55 + 0.45 * @sin(g.time * 8);
+        chamfer(cx - tw_ * 0.5, y, tw_, h, 10 * S, .{ 0.7, 0.08, 0.06, 0.35 * pulse });
+        lbl(cx, y + 6 * S, 4.4 * TS, ENEMY4, .center, "CHARGE PLANTED", .{});
+        lbl(cx, y + 20 * S, 10 * TS, WHITE4, .center, "{d:.1}", .{@max(g.phase_t, 0)});
+    } else {
+        const t = @max(g.phase_t, 0);
+        const mins: u32 = @intFromFloat(@floor(t / 60));
+        const secs: u32 = @intFromFloat(@floor(@mod(t, 60)));
+        const label: []const u8 = switch (g.phase) {
+            .buy => "BUY PHASE",
+            .round_end => "ROUND OVER",
+            .match_end => "MATCH OVER",
+            else => if (pt == .attack) "ATTACKING" else "DEFENDING",
+        };
+        lbl(cx, y + 6 * S, 4.4 * TS, MUTED4, .center, "{s}", .{label});
+        const urgent = g.phase == .action and t < 10;
+        lbl(cx, y + 20 * S, 10 * TS, if (urgent) ENEMY4 else WHITE4, .center, "{d}:{d:0>2}", .{ mins, secs });
     }
-    // alive pips
+    lbl(cx, y + h + 6 * S, 4.2 * TS, MUTED4, .center, "ROUND {d}", .{g.round});
+
+    // scores
+    const sw = 54 * S;
+    const ally_x = cx - tw_ * 0.5 - 6 * S - sw;
+    const enemy_x = cx + tw_ * 0.5 + 6 * S;
+    chamfer(ally_x, y, sw, h, 8 * S, .{ 0.05, 0.25, 0.26, 0.75 });
+    rect(ally_x, y + h - 3 * S, sw, 3 * S, ALLY4);
+    chamfer(enemy_x, y, sw, h, 8 * S, .{ 0.3, 0.06, 0.06, 0.75 });
+    rect(enemy_x, y + h - 3 * S, sw, 3 * S, ENEMY4);
+    lbl(ally_x + sw * 0.5, y + 14 * S, 11 * TS, WHITE4, .center, "{d}", .{g.score[my]});
+    lbl(enemy_x + sw * 0.5, y + 14 * S, 11 * TS, WHITE4, .center, "{d}", .{g.score[~my]});
+
+    // alive tiles
     var ai: f32 = 0;
     var ei: f32 = 0;
+    const pw = 26 * S;
+    const ph = 34 * S;
     for (g.agents[0..g.num_agents]) |a| {
         const ally = a.team == pt;
-        const c: [4]f32 = if (!a.alive) .{ 0.3, 0.3, 0.3, 0.8 } else if (ally) .{ 0.3, 0.85, 0.9, 1 } else .{ 1, 0.35, 0.3, 1 };
-        if (ally) {
-            rect(cx - box_w * 0.5 - 70 * S - (ai + 1) * 16 * S, 22 * S, 12 * S, 24 * S, c);
-            ai += 1;
+        const base = if (ally) ALLY4 else ENEMY4;
+        const x = if (ally) ally_x - 8 * S - (ai + 1) * (pw + 4 * S) else enemy_x + sw + 8 * S + ei * (pw + 4 * S);
+        if (ally) ai += 1 else ei += 1;
+        const ty = y + (h - ph) * 0.5;
+        if (a.alive) {
+            rectV(x, ty, pw, ph, with(base, 0.55), with(base, 0.2));
+            rect(x, ty + ph - 3 * S, pw * m.clamp(a.hp / 100, 0, 1), 3 * S, base);
+            lbl(x + pw * 0.5, ty + 9 * S, 5 * TS, WHITE4, .center, "{c}", .{std.ascii.toUpper(a.name()[0])});
         } else {
-            rect(cx + box_w * 0.5 + 70 * S + ei * 16 * S, 22 * S, 12 * S, 24 * S, c);
-            ei += 1;
+            rect(x, ty, pw, ph, .{ 0.08, 0.08, 0.1, 0.55 });
+            rect(x + 4 * S, ty + ph * 0.5 - 1 * S, pw - 8 * S, 2 * S, .{ 0.4, 0.4, 0.44, 0.8 });
+        }
+    }
+}
+
+fn drawFeed(g: *const game.Game, view: *const View) void {
+    const pt = g.agents[view.me].team;
+    var y = 34 * S;
+    const size = 5 * TS;
+    const rh = 26 * S;
+    for (view.feed) |f| {
+        const k = &g.agents[f.killer];
+        const v = &g.agents[f.victim];
+        const wn = wpn.get(f.weapon).name;
+        const kw = lblWidth(size, k.name());
+        const ww = lblWidth(size * 0.85, wn);
+        const vw = lblWidth(size, v.name());
+        const hs_w: f32 = if (f.head) 14 * S else 0;
+        const w = kw + ww + vw + hs_w + 46 * S;
+        const x = W - w - 14 * S;
+        const involved = f.killer == view.me or f.victim == view.me;
+        chamfer(x, y, w, rh, 6 * S, if (involved) .{ 0.45, 0.34, 0.1, 0.55 } else .{ 0.03, 0.04, 0.06, 0.55 });
+        if (involved) rect(x, y + rh - 2 * S, w, 2 * S, GOLD4);
+        const ty = y + (rh - size) * 0.5;
+        var cx2 = x + 12 * S;
+        lbl(cx2, ty, size, if (k.team == pt) ALLY4 else ENEMY4, .left, "{s}", .{k.name()});
+        cx2 += kw + 11 * S;
+        lbl(cx2, ty + size * 0.08, size * 0.85, DIM4, .left, "{s}", .{wn});
+        cx2 += ww + 8 * S;
+        if (f.head) {
+            // headshot marker: small diamond
+            const d = 4 * S;
+            const my2 = y + rh * 0.5;
+            sgl.c4f(GOLD4[0], GOLD4[1], GOLD4[2], 1);
+            sgl.v2f(cx2 + d, my2 - d);
+            sgl.v2f(cx2 + 2 * d, my2);
+            sgl.v2f(cx2 + d, my2 + d);
+            sgl.v2f(cx2, my2);
+            cx2 += hs_w;
+        }
+        lbl(cx2 + 4 * S, ty, size, if (v.team == pt) ALLY4 else ENEMY4, .left, "{s}", .{v.name()});
+        y += rh + 5 * S;
+    }
+}
+
+fn drawVitals(g: *const game.Game, a: *const game.Agent) void {
+    _ = g;
+    const by = H - 24 * S;
+
+    // --- health / shield, bottom centre-left
+    const vx = W * 0.5 - 330 * S;
+    const vw = 250 * S;
+    const vh = 64 * S;
+    const vy = by - vh;
+    chamfer(vx, vy, vw, vh, 10 * S, PANEL4);
+    const hp: u32 = @intFromFloat(@max(@ceil(a.hp), 0));
+    const low = a.hp <= 30;
+    lbl(vx + 16 * S, vy + 12 * S, 14 * TS, if (low) ENEMY4 else WHITE4, .left, "{d}", .{hp});
+    const bx = vx + 112 * S;
+    const bw = vw - 128 * S;
+    // shield value + bar
+    lbl(bx, vy + 12 * S, 4.4 * TS, ALLY4, .left, "SHIELD {d}", .{@as(u32, @intFromFloat(@ceil(a.armor)))});
+    rect(bx, vy + 28 * S, bw, 4 * S, .{ 1, 1, 1, 0.12 });
+    rect(bx, vy + 28 * S, bw * m.clamp(a.armor / wpn.HEAVY_ARMOR, 0, 1), 4 * S, ALLY4);
+    // health bar, segmented every 25
+    rect(bx, vy + 40 * S, bw, 8 * S, .{ 1, 1, 1, 0.12 });
+    rect(bx, vy + 40 * S, bw * m.clamp(a.hp / 100, 0, 1), 8 * S, if (low) ENEMY4 else WHITE4);
+    for (1..4) |i| rect(bx + bw * @as(f32, @floatFromInt(i)) / 4 - 1 * S, vy + 40 * S, 2 * S, 8 * S, .{ 0.03, 0.04, 0.06, 0.8 });
+
+    // --- abilities, bottom centre
+    const slots = [_]struct { key: []const u8, n: u8, max: u8 }{
+        .{ .key = "Q", .n = a.smokes, .max = wpn.MAX_SMOKES },
+        .{ .key = "E", .n = a.flashes, .max = wpn.MAX_FLASHES },
+        .{ .key = "C", .n = a.dash, .max = 1 },
+    };
+    const aw = 56 * S;
+    const ax0 = W * 0.5 - 70 * S;
+    for (slots, 0..) |sl, i| {
+        const x = ax0 + @as(f32, @floatFromInt(i)) * (aw + 6 * S);
+        const ready = sl.n > 0;
+        chamfer(x, vy, aw, vh, 8 * S, if (ready) [4]f32{ 0.08, 0.1, 0.13, 0.7 } else PANEL4);
+        lbl(x + aw * 0.5, vy + 12 * S, 8 * TS, if (ready) WHITE4 else MUTED4, .center, "{s}", .{sl.key});
+        // charge pips
+        const pip = 8 * S;
+        const total = @as(f32, @floatFromInt(sl.max)) * (pip + 4 * S) - 4 * S;
+        for (0..sl.max) |pi| {
+            const px = x + (aw - total) * 0.5 + @as(f32, @floatFromInt(pi)) * (pip + 4 * S);
+            rect(px, vy + vh - 16 * S, pip, 4 * S, if (pi < sl.n) ALLY4 else [4]f32{ 1, 1, 1, 0.15 });
+        }
+    }
+
+    // --- weapon + ammo, bottom right
+    const w = wpn.get(a.weapon());
+    const si = a.slotIndex();
+    const rw = 270 * S;
+    const rx = W - rw - 24 * S;
+    chamfer(rx, vy, rw, vh, 10 * S, PANEL4);
+    if (w.category == .melee) {
+        lbl(rx + rw - 16 * S, vy + 14 * S, 12 * TS, WHITE4, .right, "{s}", .{"--"});
+    } else if (a.reload_t > 0) {
+        lbl(rx + rw - 16 * S, vy + 12 * S, 6 * TS, GOLD4, .right, "RELOADING", .{});
+        rect(rx + 16 * S, vy + vh - 10 * S, rw - 32 * S, 3 * S, .{ 1, 1, 1, 0.12 });
+        rect(rx + 16 * S, vy + vh - 10 * S, (rw - 32 * S) * m.clamp(1 - a.reload_t / w.reload_time, 0, 1), 3 * S, GOLD4);
+    } else {
+        const empty = a.mag[si] == 0;
+        const lowm = !empty and a.mag[si] * 4 <= w.mag;
+        var rb: [12]u8 = undefined;
+        const res = std.fmt.bufPrint(&rb, "{d}", .{a.reserve[si]}) catch "";
+        const res_w = lblWidth(5.5 * TS, res);
+        lbl(rx + rw - 16 * S, vy + 22 * S, 5.5 * TS, DIM4, .right, "{s}", .{res});
+        lbl(rx + rw - 26 * S - res_w, vy + 10 * S, 14 * TS, if (empty) ENEMY4 else if (lowm) GOLD4 else WHITE4, .right, "{d}", .{a.mag[si]});
+    }
+    lbl(rx + 16 * S, vy + 14 * S, 5.8 * TS, WHITE4, .left, "{s}", .{w.name});
+    lbl(rx + 16 * S, vy + 34 * S, 4 * TS, MUTED4, .left, "{s}", .{w.category.label()});
+
+    // inventory list above the ammo panel
+    var iy = vy - 10 * S;
+    const inv = [_]struct { key: []const u8, slot: wpn.Slot, id: ?wpn.WeaponId }{
+        .{ .key = "3", .slot = .melee, .id = .blade },
+        .{ .key = "2", .slot = .secondary, .id = a.secondary },
+        .{ .key = "1", .slot = .primary, .id = a.primary },
+    };
+    for (inv) |it| {
+        const id = it.id orelse continue;
+        iy -= 22 * S;
+        const active = a.slot == it.slot;
+        const c = if (active) WHITE4 else MUTED4;
+        lbl(rx + rw - 16 * S, iy, 4.6 * TS, c, .right, "{s}", .{wpn.get(id).name});
+        lbl(rx + rw - 30 * S - lblWidth(4.6 * TS, wpn.get(id).name), iy, 4.6 * TS, with(c, 0.6), .right, "{s}", .{it.key});
+        if (active) rect(rx + rw - 8 * S, iy - 2 * S, 3 * S, 4.6 * TS + 4 * S, ALLY4);
+    }
+}
+
+fn drawObjective(g: *const game.Game, p: *const game.Agent, view: *const View) void {
+    if (!p.alive) return;
+    const carrying = switch (g.charge) {
+        .carried => |c| c == view.me,
+        else => false,
+    };
+    const y = H - 140 * S;
+    if (p.use_t > 0) {
+        const total = if (g.phase == .planted) game.DEFUSE_TIME else game.PLANT_TIME;
+        lbl(W * 0.5, y - 24 * S, 5.5 * TS, GOLD4, .center, "{s}", .{if (g.phase == .planted) "DEFUSING" else "PLANTING"});
+        rect(W * 0.5 - 160 * S, y, 320 * S, 6 * S, .{ 1, 1, 1, 0.15 });
+        rect(W * 0.5 - 160 * S, y, 320 * S * m.clamp(p.use_t / total, 0, 1), 6 * S, GOLD4);
+        if (g.phase == .planted) rect(W * 0.5 - 1 * S, y - 3 * S, 2 * S, 12 * S, WHITE4);
+        return;
+    }
+    if (carrying and g.phase == .action) {
+        if (mapmod.siteAt(p.pos) != null) {
+            keyHint(W * 0.5, y, "F", "HOLD TO PLANT", .{});
+        } else {
+            keyHint(W * 0.5, y, "G", "CARRYING THE CHARGE  -  DROP", .{});
+        }
+    } else if (g.phase == .planted and p.team == .defend) {
+        if (g.chargePos()) |cp| {
+            if (p.pos.dist(cp) < 1.6) keyHint(W * 0.5, y, "F", "HOLD TO DEFUSE", .{});
         }
     }
 }
@@ -351,15 +625,15 @@ fn drawMinimap(g: *const game.Game, view: *const View) void {
     const cs = 5 * S;
     const ox = 12 * S;
     const oy = 12 * S;
-    rect(ox - 4 * S, oy - 4 * S, mapmod.W * cs + 8 * S, mapmod.H * cs + 8 * S, .{ 0, 0, 0, 0.5 });
+    chamfer(ox - 6 * S, oy - 6 * S, mapmod.W * cs + 12 * S, mapmod.H * cs + 12 * S, 8 * S, .{ 0.03, 0.04, 0.06, 0.62 });
     for (0..mapmod.H) |r| {
         for (0..mapmod.W) |c| {
             const ch = mapmod.layout[r][c];
             const col: [4]f32 = switch (ch) {
                 '#' => continue,
-                'A', 'B' => .{ 0.55, 0.45, 0.3, 0.7 },
-                'c', 'C' => .{ 0.3, 0.3, 0.3, 0.8 },
-                else => .{ 0.45, 0.45, 0.48, 0.55 },
+                'A', 'B' => .{ 0.62, 0.5, 0.32, 0.55 },
+                'c', 'C' => .{ 0.22, 0.23, 0.26, 0.85 },
+                else => .{ 0.5, 0.52, 0.56, 0.32 },
             };
             rect(ox + @as(f32, @floatFromInt(c)) * cs, oy + @as(f32, @floatFromInt(r)) * cs, cs, cs, col);
         }
@@ -402,112 +676,115 @@ fn drawMinimap(g: *const game.Game, view: *const View) void {
     // site labels
     const la = toMap(mapmod.cellCenter(.{ .c = 7, .r = 7 }), .{ ox, oy }, cs);
     const lb = toMap(mapmod.cellCenter(.{ .c = 32, .r = 7 }), .{ ox, oy }, cs);
-    text(la[0] - 4 * TS, la[1] - 4 * TS, GOLD, "A", .{});
-    text(lb[0] - 4 * TS, lb[1] - 4 * TS, GOLD, "B", .{});
+    lbl(la[0], la[1] - 4 * TS, 6 * TS, GOLD4, .center, "A", .{});
+    lbl(lb[0], lb[1] - 4 * TS, 6 * TS, GOLD4, .center, "B", .{});
 }
 
-fn drawFeed(g: *const game.Game, view: *const View) void {
-    const pt = g.agents[view.me].team;
-    var y = 40 * S; // below the FPS counter
-    for (view.feed) |f| {
-        const k = &g.agents[f.killer];
-        const v = &g.agents[f.victim];
-        var buf: [80]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "{s}  {s}{s}  {s}", .{ k.name(), wpn.get(f.weapon).name, if (f.head) " HS" else "", v.name() }) catch continue;
-        const w = tw(s.len) + 12 * S;
-        const involved = f.killer == view.me or f.victim == view.me;
-        rect(W - w - 12 * S, y - 4 * S, w, 8 * TS + 8 * S, if (involved) .{ 0.5, 0.4, 0.1, 0.6 } else .{ 0, 0, 0, 0.45 });
-        text(W - w - 6 * S, y, if (k.team == pt) TEAL else RED, "{s}", .{k.name()});
-        text(W - w - 6 * S + tw(k.name().len + 2), y, if (f.head) GOLD else GREY, "{s}{s}", .{ wpn.get(f.weapon).name, if (f.head) " HS" else "" });
-        text(W - 18 * S - tw(v.name().len), y, if (v.team == pt) TEAL else RED, "{s}", .{v.name()});
-        y += 8 * TS + 12 * S;
+/// Shop tile rectangles from the last drawn frame (screen pixels), used by
+/// main.zig to hit-test clicks. Index = position in `wpn.shop`.
+pub var buy_rects: [wpn.shop.len][4]f32 = @splat(.{ 0, 0, 0, 0 });
+
+/// Index into `wpn.shop` under the cursor, if any.
+pub fn buyItemAt(x: f32, y: f32) ?u8 {
+    for (buy_rects, 0..) |r, i| {
+        if (x >= r[0] and y >= r[1] and x < r[0] + r[2] and y < r[1] + r[3]) return @intCast(i);
     }
+    return null;
 }
 
-fn drawVitals(g: *const game.Game, a: *const game.Agent) void {
+fn textSized(x: f32, y: f32, size: f32, c: [3]u8, comptime fmt: []const u8, args: anytype) void {
+    vf.print(x, y, .{
+        .size = size,
+        .weight = 0.78,
+        .tracking = 1.67,
+        .color = .{ @as(f32, @floatFromInt(c[0])) / 255, @as(f32, @floatFromInt(c[1])) / 255, @as(f32, @floatFromInt(c[2])) / 255, 1 },
+        .shadow = 0.5,
+    }, fmt, args);
+}
+
+fn drawBuyMenu(g: *const game.Game, p: *const game.Agent, ui: *const UiState) void {
     _ = g;
-    const by = H - 70 * S;
-    rect(16 * S, by - 8 * S, 260 * S, 62 * S, .{ 0, 0, 0, 0.45 });
-    text(26 * S, by, WHITE, "HP {d:>3}", .{@as(u32, @intFromFloat(@max(@ceil(a.hp), 0)))});
-    bar(26 * S + tw(8), by + 2 * S, 120 * S, 10 * S, a.hp / 100, .{ 0.95, 0.95, 0.95, 1 });
-    text(26 * S, by + 24 * S, TEAL, "SH {d:>3}", .{@as(u32, @intFromFloat(@ceil(a.armor)))});
-    bar(26 * S + tw(8), by + 26 * S, 120 * S, 10 * S, a.armor / 50, .{ 0.3, 0.8, 0.9, 1 });
-
-    const w = wpn.get(a.weapon());
-    const si = a.slotIndex();
-    const rx = W - 300 * S;
-    rect(rx, by - 8 * S, 284 * S, 62 * S, .{ 0, 0, 0, 0.45 });
-    if (a.reload_t > 0) {
-        text(rx + 12 * S, by, GOLD, "RELOADING", .{});
-        bar(rx + 12 * S, by + 26 * S, 140 * S, 8 * S, 1 - a.reload_t / w.reload_time, .{ 1, 0.8, 0.3, 1 });
-    } else {
-        text(rx + 12 * S, by, if (a.mag[si] == 0) RED else WHITE, "{d:>2} / {d}", .{ a.mag[si], a.reserve[si] });
-        text(rx + 12 * S, by + 24 * S, GREY, "{s}", .{w.name});
-    }
-    text(rx + 170 * S, by, WHITE, "Q {d}", .{a.smokes});
-    text(rx + 170 * S, by + 24 * S, WHITE, "E {d}", .{a.flashes});
-    text(rx + 230 * S, by, if (a.dash > 0) WHITE else GREY, "C {d}", .{a.dash});
-}
-
-fn drawObjective(g: *const game.Game, p: *const game.Agent, view: *const View) void {
-    if (!p.alive) return;
-    const carrying = switch (g.charge) {
-        .carried => |c| c == view.me,
-        else => false,
+    rect(0, 0, W, H, .{ 0.02, 0.03, 0.05, 0.72 });
+    // columns, left to right
+    const Col = struct { cats: []const wpn.Category, extras: bool = false };
+    const cols = [_]Col{
+        .{ .cats = &.{.sidearm} },
+        .{ .cats = &.{ .smg, .shotgun } },
+        .{ .cats = &.{.rifle} },
+        .{ .cats = &.{ .sniper, .heavy } },
+        .{ .cats = &.{}, .extras = true },
     };
-    const y = H - 120 * S;
-    if (p.use_t > 0) {
-        const total = if (g.phase == .planted) game.DEFUSE_TIME else game.PLANT_TIME;
-        textCentered(W * 0.5, y - 26 * S, GOLD, "{s}", .{if (g.phase == .planted) "DEFUSING" else "PLANTING"});
-        bar(W * 0.5 - 150 * S, y, 300 * S, 12 * S, p.use_t / total, .{ 1, 0.8, 0.25, 1 });
-        if (g.phase == .planted) {
-            const half = game.DEFUSE_TIME * 0.5;
-            rect(W * 0.5 - 150 * S + 300 * S * (half / game.DEFUSE_TIME), y - 2 * S, 2 * S, 16 * S, .{ 1, 1, 1, 0.9 });
-        }
-        return;
-    }
-    if (carrying and g.phase == .action) {
-        if (mapmod.siteAt(p.pos) != null) {
-            textCentered(W * 0.5, y, GOLD, "Hold F to plant the charge", .{});
-        } else {
-            textCentered(W * 0.5, y, GREY, "You carry the charge - plant it on site A or B   (G to drop)", .{});
-        }
-    } else if (g.phase == .planted and p.team == .defend) {
-        if (g.chargePos()) |cp| {
-            if (p.pos.dist(cp) < 1.6) textCentered(W * 0.5, y, GOLD, "Hold F to defuse", .{});
-        }
-    }
-}
+    const margin = 40 * S;
+    const gap = 14 * S;
+    const col_w = (W - 2 * margin - gap * @as(f32, @floatFromInt(cols.len - 1))) / @as(f32, @floatFromInt(cols.len));
+    const tile_h = 74 * S;
+    const top = 96 * S;
+    textSized(margin, 34 * S, 11 * TS, WHITE, "BUY", .{});
+    textSized(W - margin - 9 * TS * 14 * 0.92, 38 * S, 8 * TS, GOLD, "CREDITS {d}", .{p.credits});
+    buy_rects = @splat(.{ 0, 0, 0, 0 });
+    const hover = buyItemAt(ui.mouse_x, ui.mouse_y);
 
-fn drawBuyMenu(g: *const game.Game, p: *const game.Agent) void {
-    const pw = 520 * S;
-    const ph = (wpn.shop.len + 4) * 30 * S;
-    const x = W * 0.5 - pw * 0.5;
-    const y = H * 0.5 - ph * 0.5;
-    rect(x, y, pw, ph, .{ 0.05, 0.06, 0.09, 0.88 });
-    rect(x, y, pw, 3 * S, .{ 0.9, 0.35, 0.3, 1 });
-    text(x + 20 * S, y + 16 * S, WHITE, "SHOP", .{});
-    text(x + pw - 20 * S - tw(14), y + 16 * S, GOLD, "Credits {d:>5}", .{p.credits});
-    for (wpn.shop, 0..) |item, i| {
-        const price = wpn.shopPrice(item);
-        const iy = y + (2 + @as(f32, @floatFromInt(i))) * 30 * S;
-        const owned = switch (item) {
-            .weapon => |wid| p.primary == wid or (p.secondary == wid and wid != .sting),
-            .light_armor => p.armor >= wpn.LIGHT_ARMOR,
-            .heavy_armor => p.armor >= wpn.HEAVY_ARMOR,
-            .smoke => p.smokes >= wpn.MAX_SMOKES,
-            .flash => p.flashes >= wpn.MAX_FLASHES,
+    for (cols, 0..) |col, ci| {
+        const x = margin + @as(f32, @floatFromInt(ci)) * (col_w + gap);
+        var y = top;
+        const Ctx = struct {
+            fn tile(i: usize, tx: f32, ty: f32, w: f32, h: f32, pl: *const game.Agent, hov: ?u8) void {
+                const item = wpn.shop[i];
+                const price = wpn.shopPrice(item);
+                const owned = switch (item) {
+                    .weapon => |wid| pl.primary == wid or (pl.secondary == wid and wid != .sting),
+                    .light_armor => pl.armor >= wpn.LIGHT_ARMOR,
+                    .heavy_armor => pl.armor >= wpn.HEAVY_ARMOR,
+                    .smoke => pl.smokes >= wpn.MAX_SMOKES,
+                    .flash => pl.flashes >= wpn.MAX_FLASHES,
+                };
+                const afford = pl.credits >= price;
+                const is_hover = hov != null and hov.? == i;
+                const bg: [4]f32 = if (owned) .{ 0.1, 0.32, 0.32, 0.85 } else if (is_hover and afford) .{ 0.26, 0.28, 0.32, 0.95 } else .{ 0.1, 0.11, 0.14, 0.88 };
+                rect(tx, ty, w, h, bg);
+                rect(tx, ty, 3 * S, h, if (owned) [4]f32{ 0.3, 0.9, 0.9, 1 } else if (afford) [4]f32{ 0.9, 0.85, 0.75, 0.9 } else [4]f32{ 0.4, 0.4, 0.42, 0.9 });
+                const c = if (owned) TEAL else if (afford) WHITE else GREY;
+                textSized(tx + 12 * S, ty + 10 * S, 7.5 * TS, c, "{s}", .{wpn.shopName(item)});
+                const role: []const u8 = switch (item) {
+                    .weapon => |wid| wpn.get(wid).role,
+                    .light_armor => "25 shield, takes 66%",
+                    .heavy_armor => "50 shield, takes 66%",
+                    .smoke => "Q: smoke, 2 max",
+                    .flash => "E: flash, 2 max",
+                };
+                // advance per char is ~1.21 x the glyph size
+                const max_chars: usize = @intFromFloat(@max(0, (w - 24 * S) / (4.6 * TS * 1.21)));
+                textSized(tx + 12 * S, ty + 36 * S, 4.6 * TS, GREY, "{s}", .{role[0..@min(role.len, max_chars)]});
+                if (owned) {
+                    textSized(tx + w - 12 * S - 5 * 4.6 * TS * 1.21, ty + 54 * S, 4.6 * TS, TEAL, "OWNED", .{});
+                } else {
+                    var buf: [8]u8 = undefined;
+                    const ps = std.fmt.bufPrint(&buf, "{d}", .{price}) catch "";
+                    textSized(tx + w - 12 * S - @as(f32, @floatFromInt(ps.len)) * 5.6 * TS * 1.21, ty + 52 * S, 5.6 * TS, if (afford) GOLD else GREY, "{s}", .{ps});
+                }
+                buy_rects[i] = .{ tx, ty, w, h };
+            }
         };
-        const afford = p.credits >= price;
-        const c = if (owned) TEAL else if (afford) WHITE else GREY;
-        text(x + 20 * S, iy, GOLD, "{d}", .{i + 1});
-        text(x + 60 * S, iy, c, "{s}", .{wpn.shopName(item)});
-        if (owned) {
-            text(x + pw - 20 * S - tw(5), iy, TEAL, "OWNED", .{});
-        } else text(x + pw - 20 * S - tw(5), iy, c, "{d:>5}", .{price});
+        if (col.extras) {
+            textSized(x, y - 26 * S, 5.6 * TS, GREY, "SHIELDS + ABILITIES", .{});
+            for (wpn.shop, 0..) |item, i| {
+                if (item == .weapon) continue;
+                Ctx.tile(i, x, y, col_w, tile_h, p, hover);
+                y += tile_h + 8 * S;
+            }
+            continue;
+        }
+        for (col.cats) |cat| {
+            textSized(x, y - 26 * S, 5.6 * TS, GREY, "{s}", .{cat.label()});
+            for (wpn.shop, 0..) |item, i| {
+                if (item != .weapon or wpn.get(item.weapon).category != cat) continue;
+                Ctx.tile(i, x, y, col_w, tile_h, p, hover);
+                y += tile_h + 8 * S;
+            }
+            y += 34 * S;
+        }
     }
-    _ = g;
-    text(x + 20 * S, y + ph - 34 * S, GREY, "Number keys buy  -  B closes", .{});
+    textCentered(W * 0.5, H - 40 * S, GREY, "CLICK TO BUY  -  B CLOSES", .{});
 }
 
 fn drawScoreboard(g: *const game.Game, view: *const View) void {

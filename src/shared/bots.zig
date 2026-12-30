@@ -318,14 +318,19 @@ fn botBuy(g: *Game, i: u8) void {
     const r = g.random();
     if (a.primary == null) {
         const c = a.credits;
-        if (c >= 4700 + 1000 and r.float(f32) < 0.15) {
+        const roll = r.float(f32);
+        if (c >= 4700 + 1000 and roll < 0.15) {
             _ = g.buy(i, .{ .weapon = .longshot });
         } else if (c >= 2900 + 400) {
-            _ = g.buy(i, .{ .weapon = .warden });
+            _ = g.buy(i, .{ .weapon = if (roll < 0.5) .halberd else .mistral });
+        } else if (c >= 2050 + 400) {
+            _ = g.buy(i, .{ .weapon = if (roll < 0.5) .mason else .sentry });
         } else if (c >= 1600 + 400) {
-            _ = g.buy(i, .{ .weapon = .hornet });
-        } else if (c >= 500 and r.float(f32) < 0.4) {
+            _ = g.buy(i, .{ .weapon = .vesper });
+        } else if (c >= 800 and roll < 0.4) {
             _ = g.buy(i, .{ .weapon = .brawler });
+        } else if (c >= 500 and roll < 0.6) {
+            _ = g.buy(i, .{ .weapon = .whisper });
         }
     }
     if (a.credits >= 1000) {
@@ -375,7 +380,9 @@ pub fn think(g: *Game, i: u8, dt: f32) Cmd {
         const want_pitch = m.pitchFromDir(to) + b.err_pitch * decay - a.recoil * s.recoil_comp;
         turnToward(a.yaw, a.pitch, want_yaw, want_pitch, s.turn_rate, dt, &cmd);
         cmd.crouch = b.crouch_spray and a.spray > 2;
-        if (w.zoom_fov > 0) cmd.scope = true;
+        if (w.hasScope()) cmd.scope = a.zoom_level == 0 and !a.prev_alt;
+        // like players, wait until stopped (inside the accuracy deadzone)
+        const settled = a.vel.lenXZ() <= w.deadzone * w.run_speed or !a.on_ground;
 
         b.react_t -= dt;
         const dy = @abs(m.wrapAngle(want_yaw - cmd.yaw));
@@ -383,7 +390,7 @@ pub fn think(g: *Game, i: u8, dt: f32) Cmd {
         const tol = m.clamp(0.3 / @max(dist, 0.1), 0.012, 0.12);
         if (a.mag[si] == 0) {
             cmd.reload = true;
-        } else if (b.react_t <= 0 and dy < tol and dp < tol) {
+        } else if (b.react_t <= 0 and dy < tol and dp < tol and settled) {
             if (w.automatic) {
                 if (b.burst_pause > 0) {
                     b.burst_pause -= dt;

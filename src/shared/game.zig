@@ -49,11 +49,29 @@ pub const PRACTICE_END_TIME: f32 = 1.5;
 pub const PRACTICE_RESPAWN_DELAY: f32 = 1.2;
 pub const MAX_CREDITS: u32 = 9000;
 
+// Movement. Speeds scale with the held weapon's run speed (6.75 m/s with
+// the blade). See docs/WEAPONS.md for where these numbers come from.
 pub const RUN_SPEED: f32 = 6.75;
-pub const WALK_SPEED: f32 = 3.6;
-pub const CROUCH_SPEED: f32 = 2.6;
-pub const GRAVITY: f32 = 18;
-pub const JUMP_VEL: f32 = 6.6;
+pub const WALK_MULT: f32 = 0.61;
+/// crouch speed is not published; estimate
+pub const CROUCH_MULT: f32 = 0.5;
+pub const CROUCH_TRANSITION: f32 = 0.17;
+/// fitted to Riot's measured stop times (rifle out, 5.4 m/s): full stop in
+/// 0.17 s on release and 0.16 s counter-strafing; acceleration assumed equal
+pub const GROUND_ACCEL: f32 = 33.75;
+pub const GROUND_DECEL: f32 = 31.8;
+pub const AIR_ACCEL: f32 = 6;
+pub const AIR_DECEL: f32 = 0.5;
+pub const GRAVITY: f32 = 23.5;
+pub const JUMP_VEL: f32 = 6.9;
+/// hit slow ("tagging")
+pub const TAG_TIME: f32 = 0.4;
+/// bullets slow the target by 72.5%
+pub const TAG_SPEED_MULT: f32 = 0.275;
+/// landing from a jump adds flat error for a moment
+pub const LAND_PENALTY_DEG: f32 = 7;
+pub const LAND_PENALTY_TIME: f32 = 0.225;
+pub const MELEE_RANGE: f32 = 2.2;
 pub const HALF_W: f32 = 0.3;
 pub const STAND_H: f32 = 1.8;
 pub const CROUCH_H: f32 = 1.2;
@@ -115,8 +133,25 @@ pub const Agent = struct {
     primary: ?WeaponId = null,
     secondary: WeaponId = .sting,
     slot: Slot = .secondary,
-    mag: [2]u16 = .{ 0, 0 },
-    reserve: [2]u16 = .{ 0, 0 },
+    mag: [3]u16 = .{ 0, 0, 1 },
+    reserve: [3]u16 = .{ 0, 0, 0 },
+
+    /// rounds left in the current burst
+    burst_left: u8 = 0,
+    /// burst came from the alt (hip) trigger
+    burst_alt: bool = false,
+    /// spin-up progress 0..1 (heavies)
+    spin: f32 = 0,
+    /// seconds since the last shot (accuracy recovery)
+    since_shot: f32 = 10,
+    /// seconds of hit slow ("tagging") left, and its speed multiplier
+    tag_t: f32 = 0,
+    tag_mult: f32 = 1,
+    /// landing inaccuracy timer
+    land_t: f32 = 0,
+    /// 0 = hip, 1 = first zoom, 2 = second zoom (snipers)
+    zoom_level: u8 = 0,
+    prev_alt: bool = false,
 
     fire_cd: f32 = 0,
     reload_t: f32 = 0,
@@ -163,6 +198,7 @@ pub const Agent = struct {
         return switch (a.slot) {
             .primary => a.primary orelse a.secondary,
             .secondary => a.secondary,
+            .melee => .blade,
         };
     }
     pub fn aimDir(a: *const Agent) Vec3 {
@@ -207,6 +243,12 @@ pub const Shot = struct {
     origin: Vec3,
     dir: Vec3,
     weapon: WeaponId,
+    /// alt-fire shot (slug, heavy melee)
+    alt: bool = false,
+    /// pellet-spread seed (per command)
+    seed: u64 = 0,
+    /// cone (rad) pellets are scattered over
+    spread: f32 = 0,
 };
 
 pub const StepOut = struct {
@@ -215,6 +257,18 @@ pub const StepOut = struct {
     dashed: bool = false,
     reload_started: bool = false,
 };
+
+/// Movement error (deg) for a weapon at a horizontal speed. Standing still is
+/// anything under `deadzone` x max speed; above that, error ramps to the walk
+/// value at walk speed and to the run value at full run speed.
+pub fn moveError(w: *const wpn.Weapon, hspeed: f32, crouched: bool) f32 {
+    const dz = w.deadzone * w.run_speed;
+    if (hspeed <= dz) return 0;
+    if (crouched) return w.cwalk_error;
+    const walk_v = w.run_speed * WALK_MULT;
+    if (hspeed <= walk_v) return w.walk_error * (hspeed - dz) / @max(walk_v - dz, 0.01);
+    return w.walk_error + (w.run_error - w.walk_error) * m.clamp((hspeed - walk_v) / (w.run_speed - walk_v), 0, 1);
+}
 
 /// Deterministic per-shot spread: client and server agree on the direction.
 fn shotRng(idx: u8, seq: u32) std.Random.DefaultPrng {
@@ -237,12 +291,15 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     }
 
     // --- movement
-    a.crouch = m.approach(a.crouch, if (cmd.crouch) 1.0 else 0.0, dt * 6);
+    a.crouch = m.approach(a.crouch, if (cmd.crouch) 1.0 else 0.0, dt / CROUCH_TRANSITION);
+    if (a.tag_t > 0) a.tag_t = @max(0, a.tag_t - dt);
     const w = wpn.get(a.weapon());
-    var max_speed: f32 = RUN_SPEED * w.speed_mult;
-    if (cmd.walk) max_speed = WALK_SPEED;
-    if (a.crouch > 0.5) max_speed = CROUCH_SPEED;
-    if (a.scoped and w.zoom_fov > 0) max_speed = @min(max_speed, 2.8);
+    var max_speed: f32 = w.run_speed;
+    if (cmd.walk) max_speed = w.run_speed * WALK_MULT;
+    if (a.crouch > 0.5) max_speed = w.run_speed * CROUCH_MULT;
+    if (a.zoom_level > 0) max_speed *= w.ads_move_mult;
+    if (a.tag_t > 0 and a.on_ground) max_speed *= a.tag_mult;
+    if (a.land_t > 0) a.land_t = @max(0, a.land_t - dt);
 
     const fwd = m.dirFromAngles(a.yaw, 0);
     const right = m.rightFromYaw(a.yaw);
@@ -253,8 +310,10 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     if (a.dash_t > 0) {
         a.dash_t = @max(0, a.dash_t - dt);
     } else {
-        const accel: f32 = if (a.on_ground) 60 else 9;
-        const decel: f32 = if (a.on_ground) 45 else 2;
+        // ground: constant accel toward the wish velocity, so a counter-strafe
+        // (opposite key) stops you in STOP_TIME; air: weak steering only.
+        const accel: f32 = if (a.on_ground) GROUND_ACCEL else AIR_ACCEL;
+        const decel: f32 = if (a.on_ground) GROUND_DECEL else AIR_DECEL;
         const rate = if (wish.len() > 0.01) accel else decel;
         var hv = Vec3{ .x = a.vel.x, .z = a.vel.z };
         const diff = target_vel.sub(hv);
@@ -281,8 +340,10 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     if (a.dash_t <= 0) a.vel.y -= GRAVITY * dt;
 
     const old_pos = a.pos;
+    const was_air = !a.on_ground;
     const res = map.moveBody(&a.pos, &a.vel, HALF_W, a.height(), dt);
     a.on_ground = res.on_ground;
+    if (was_air and a.on_ground) a.land_t = LAND_PENALTY_TIME;
 
     if (ctx.buy_phase and !insideSpawn(a.pos, a.team)) {
         a.pos.x = old_pos.x;
@@ -292,7 +353,7 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     }
 
     const hspeed = a.vel.lenXZ();
-    if (a.on_ground and hspeed > 4.2 and a.crouch < 0.5) {
+    if (a.on_ground and hspeed > w.run_speed * WALK_MULT + 0.3 and a.crouch < 0.5) {
         a.step_t -= dt;
         if (a.step_t <= 0) {
             a.step_t = 0.36;
@@ -302,13 +363,20 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
 
     // --- weapon
     if (a.fire_cd > 0) a.fire_cd = @max(0, a.fire_cd - dt);
-    if (cmd.switch_slot) |s| {
-        if (s != a.slot and (s == .secondary or a.primary != null)) {
-            a.slot = s;
-            a.switch_t = 0.6;
+    a.since_shot += dt;
+    if (cmd.switch_slot) |sl| {
+        const ok = switch (sl) {
+            .primary => a.primary != null,
+            .secondary, .melee => true,
+        };
+        if (sl != a.slot and ok) {
+            a.slot = sl;
+            a.switch_t = wpn.get(a.weapon()).equip_time;
             a.reload_t = 0;
-            a.scoped = false;
+            a.zoom_level = 0;
+            a.burst_left = 0;
             a.spray = 0;
+            a.spin = 0;
         }
     }
     if (a.switch_t > 0) a.switch_t = @max(0, a.switch_t - dt);
@@ -316,40 +384,108 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
     const wid = a.weapon();
     const cw = wpn.get(wid);
     const si = a.slotIndex();
+    const melee = cw.category == .melee;
 
-    if (a.reload_t > 0) {
-        a.reload_t -= dt;
-        if (a.reload_t <= 0) {
-            const need = cw.mag - a.mag[si];
-            const take = @min(need, a.reserve[si]);
-            a.mag[si] += take;
-            a.reserve[si] -= take;
-            a.reload_t = 0;
+    if (!melee) {
+        if (a.reload_t > 0) {
+            a.reload_t -= dt;
+            if (a.reload_t <= 0) {
+                const need = cw.mag - a.mag[si];
+                const take = @min(need, a.reserve[si]);
+                a.mag[si] += take;
+                a.reserve[si] -= take;
+                a.reload_t = 0;
+            }
+        } else if ((cmd.reload or (a.mag[si] == 0 and cmd.fire)) and a.mag[si] < cw.mag and a.reserve[si] > 0 and a.switch_t <= 0 and a.burst_left == 0) {
+            a.reload_t = cw.reload_time;
+            a.zoom_level = 0;
+            out.reload_started = true;
         }
-    } else if ((cmd.reload or (a.mag[si] == 0 and cmd.fire)) and a.mag[si] < cw.mag and a.reserve[si] > 0 and a.switch_t <= 0) {
-        a.reload_t = cw.reload_time;
-        a.scoped = false;
-        out.reload_started = true;
     }
 
-    a.scoped = cmd.scope and a.reload_t <= 0 and a.switch_t <= 0;
+    // right mouse: zoom (hold; snipers toggle through their zoom levels),
+    // or an alternate trigger (hip burst, slug, heavy melee)
+    const alt_edge = cmd.scope and !a.prev_alt;
+    a.prev_alt = cmd.scope;
+    const busy = a.reload_t > 0 or a.switch_t > 0;
+    if (cw.aimable()) {
+        if (busy) {
+            a.zoom_level = 0;
+        } else if (cw.hasScope()) {
+            if (alt_edge) {
+                const levels: u8 = if (cw.zoom2 > 0) 2 else 1;
+                a.zoom_level = if (a.zoom_level >= levels) 0 else a.zoom_level + 1;
+            }
+        } else a.zoom_level = @intFromBool(cmd.scope);
+    } else a.zoom_level = 0;
+    a.scoped = a.zoom_level > 0;
+    const aimed = a.scoped;
 
-    const trigger = if (cw.automatic) cmd.fire else (cmd.fire and !a.prev_fire);
+    // spin-up (heavies): builds while the trigger is held
+    if (cw.spin_time > 0) {
+        if (cmd.fire and !busy) {
+            a.spin = @min(1, a.spin + dt / cw.spin_time);
+        } else a.spin = @max(0, a.spin - dt * 2 / cw.spin_time);
+    }
+
+    // which trigger fires this tick
+    var fire_alt = false;
+    var trigger = false;
+    if (a.burst_left > 0) {
+        trigger = true;
+        fire_alt = a.burst_alt;
+    } else if (cw.alt == .pellets or cw.alt == .heavy_melee) {
+        if (alt_edge or (cw.alt == .heavy_melee and cmd.scope)) {
+            trigger = true;
+            fire_alt = true;
+        }
+    }
+    if (!trigger) trigger = if (cw.automatic) cmd.fire else (cmd.fire and !a.prev_fire);
     a.prev_fire = cmd.fire;
-    const can_fire = a.fire_cd <= 0 and a.reload_t <= 0 and a.switch_t <= 0 and a.mag[si] > 0 and
-        ctx.fire_allowed and a.blind_t < 1.5;
+
+    const has_ammo = melee or a.mag[si] > 0;
+    const can_fire = a.fire_cd <= 0 and !busy and has_ammo and ctx.fire_allowed and a.blind_t < 1.5;
 
     if (trigger and can_fire) {
-        a.fire_cd = cw.interval;
-        a.mag[si] -= 1;
-        a.muzzle_t = 0.05;
+        // start a burst?
+        if (a.burst_left == 0) {
+            if (aimed and cw.alt == .zoom_burst) {
+                a.burst_left = cw.burst;
+                a.burst_alt = false;
+            }
+        }
+        // cooldown until the next shot
+        if (a.burst_left > 1) {
+            a.fire_cd = 1.0 / cw.burst_rate;
+        } else if (a.burst_left == 1) {
+            // last round of a burst: wait out the burst cycle
+            const cycle = if (cw.ads_rate > 0) cw.ads_rate else cw.rate;
+            a.fire_cd = 1.0 / cycle - @as(f32, @floatFromInt(cw.burst -| 1)) / cw.burst_rate;
+            a.fire_cd = @max(a.fire_cd, 1.0 / cw.burst_rate);
+        } else if (fire_alt and cw.alt == .heavy_melee) {
+            a.fire_cd = 1.0;
+        } else if (fire_alt and cw.alt == .pellets) {
+            a.fire_cd = 1.0 / cw.alt_rate;
+        } else if (cw.spin_time > 0 and !aimed) {
+            a.fire_cd = 1.0 / (cw.spin_min_rate + (cw.rate - cw.spin_min_rate) * a.spin);
+        } else {
+            a.fire_cd = cw.interval(aimed);
+        }
+        if (a.burst_left > 0) a.burst_left -= 1;
+        if (!melee) a.mag[si] -= 1;
+        if (a.mag[si] == 0 and !melee) a.burst_left = 0;
+        a.muzzle_t = if (melee) 0 else 0.05;
 
-        var spread = if (cw.zoom_fov > 0 and a.scoped) cw.scoped_spread else cw.spread;
-        if (cw.zoom_fov == 0 and a.scoped) spread *= 0.8;
-        spread += cw.move_spread * m.clamp((hspeed - 0.5) / (RUN_SPEED - 0.5), 0, 1);
-        spread += @min(a.spray * cw.spray_spread, cw.max_spray_spread);
-        if (!a.on_ground) spread += 0.12;
-        if (a.crouch > 0.5) spread *= 0.85;
+        // spread (deg): first-shot, growing toward the cap over a spray,
+        // times the crouch bonus, plus movement / air / landing error
+        const first = if (fire_alt and cw.alt_spread > 0) cw.alt_spread else if (aimed) cw.ads_spread else cw.hip_spread;
+        const cap = @max(first, if (aimed) cw.ads_max_spread else cw.max_spread);
+        const grow = m.clamp(a.spray / @as(f32, @floatFromInt(@max(cw.spray_shots, 1))), 0, 1);
+        var err = first + (cap - first) * grow;
+        if (a.crouch > 0.5) err *= cw.crouch_mult;
+        err += moveError(cw, hspeed, a.crouch > 0.5);
+        if (!a.on_ground) err += cw.air_error else if (a.land_t > 0) err += LAND_PENALTY_DEG;
+        const spread = wpn.rad(err);
 
         var prng = shotRng(ctx.idx, cmd.seq);
         const r = prng.random();
@@ -357,19 +493,40 @@ pub fn stepAgent(map: *const Map, a: *Agent, cmd_in: Cmd, dt: f32, ctx: StepCtx)
         const rt = m.rightFromYaw(a.yaw);
         const up = rt.cross(base).norm();
         const phi = r.float(f32) * std.math.tau;
-        const rad = spread * @sqrt(r.float(f32));
+        const rad = @tan(spread) * @sqrt(r.float(f32));
         const dir = base.add(rt.scale(@cos(phi) * rad)).add(up.scale(@sin(phi) * rad)).norm();
-        out.shot = .{ .origin = a.eye(), .dir = dir, .weapon = wid };
+        out.shot = .{ .origin = a.eye(), .dir = dir, .weapon = wid, .alt = fire_alt, .seed = r.int(u64), .spread = spread };
 
-        a.spray += 1;
-        a.recoil = @min(a.recoil + cw.kick * (0.8 + 0.4 * r.float(f32)), 0.3);
-        if (a.spray > 6) a.recoil_yaw += (r.float(f32) - 0.5) * cw.kick * 1.2;
-        a.recoil_yaw = m.clamp(a.recoil_yaw, -0.08, 0.08);
-    } else if (!cmd.fire or a.mag[si] == 0) {
-        const k = @exp(-dt * 7.0);
-        a.recoil *= k;
-        a.recoil_yaw *= k;
-        a.spray = @max(0, a.spray - dt * 12);
+        // recoil: vertical climb for the first shots, then horizontal sway
+        if (!melee) {
+            const n: u32 = @intFromFloat(@max(0, a.spray));
+            const k = wpn.rad(cw.kick) * (0.9 + 0.2 * r.float(f32));
+            const climb_cap = wpn.rad(cw.max_climb);
+            if (n < cw.climb_shots) {
+                a.recoil = @min(a.recoil + k, climb_cap);
+            } else {
+                a.recoil = @min(a.recoil + k * 0.15, climb_cap);
+                const phase = @as(f32, @floatFromInt(n - cw.climb_shots));
+                // deterministic left-right pattern, direction picked per spray
+                const side: f32 = if ((ctx.idx +% @as(u8, @truncate(cmd.seq >> 6))) & 1 == 0) 1 else -1;
+                const target = side * wpn.rad(cw.sway) * @sin(phase * 0.55 + 0.6);
+                a.recoil_yaw += (target - a.recoil_yaw) * 0.5;
+            }
+            a.spray += 1;
+        }
+        a.since_shot = 0;
+    } else if (a.burst_left == 0 and (!cmd.fire or !has_ammo or busy)) {
+        // recover toward first-shot accuracy: fully reset after `recovery`
+        if (a.since_shot >= cw.recovery) {
+            a.recoil = 0;
+            a.recoil_yaw = 0;
+            a.spray = 0;
+        } else if (cw.recovery > 0) {
+            const k = @exp(-dt * 4.0 / cw.recovery);
+            a.recoil *= k;
+            a.recoil_yaw *= k;
+            a.spray *= k;
+        }
     }
     return out;
 }
@@ -835,6 +992,7 @@ pub const Game = struct {
                         a.secondary = w;
                         if (a.primary == null) a.slot = .secondary;
                     },
+                    .melee => return false,
                 }
                 a.mag[@intFromEnum(def.slot)] = def.mag;
                 a.reserve[@intFromEnum(def.slot)] = def.reserve;
@@ -884,7 +1042,7 @@ pub const Game = struct {
         if (out.reload_started) g.emit(.{ .kind = .reload, .pos = a.pos, .agent = idx });
         if (out.shot) |s| {
             const vt: ?f32 = if (a.controller == .human and cmd.view_tick > 0) cmd.view_tick else null;
-            g.fireHitscan(idx, s.origin, s.dir, s.weapon, vt);
+            g.fireHitscan(idx, s, vt);
         }
 
         // charge pickup / drop
@@ -986,51 +1144,116 @@ pub const Game = struct {
         }
     }
 
-    fn fireHitscan(g: *Game, idx: u8, origin: Vec3, dir: Vec3, wid: WeaponId, view_tick: ?f32) void {
-        const w = wpn.get(wid);
-        const max_range: f32 = 150;
-        const world = g.map.raycast(origin, dir, max_range);
-        var best_t: f32 = if (world) |h| h.t else max_range;
-        var hit_agent: ?u8 = null;
-        var hit_part: u2 = 0; // 0 head, 1 body, 2 leg
+    fn fireHitscan(g: *Game, idx: u8, shot: Shot, view_tick: ?f32) void {
+        const w = wpn.get(shot.weapon);
+        const melee = w.category == .melee;
+        const n_pellets: u8 = if (melee) 1 else if (shot.alt and w.alt == .pellets) w.alt_pellets else w.pellets;
+        var prng = std.Random.DefaultPrng.init(shot.seed);
+        const r = prng.random();
         const shooter = &g.agents[idx];
-        for (0..g.num_agents) |vi| {
-            if (vi == idx or g.agents[vi].team == shooter.team) continue;
-            const v = if (view_tick) |vt| g.rewoundAgent(vi, vt) else g.agents[vi];
-            if (!v.alive) continue;
-            const boxes = [3]Aabb{ v.headBox(), v.bodyBox(), v.legBox() };
-            for (boxes, 0..) |b, pi| {
-                if (b.raycast(origin, dir, best_t)) |h| {
-                    if (h.t < best_t) {
-                        best_t = h.t;
-                        hit_agent = @intCast(vi);
-                        hit_part = @intCast(pi);
+        const rt = m.rightFromYaw(shooter.yaw);
+        const up = rt.cross(shot.dir).norm();
+        // pellets scatter over the shot's spread cone around the aim point
+        const cone = shot.spread;
+
+        // accumulate per-victim damage so shotgun pellets apply as one hit
+        var dmg_acc: [MAX_AGENTS]f32 = @splat(0);
+        var head_acc: [MAX_AGENTS]bool = @splat(false);
+        var hit_pos: [MAX_AGENTS]Vec3 = @splat(.zero);
+        var tracer_end = shot.origin.add(shot.dir.scale(150));
+
+        for (0..n_pellets) |pi| {
+            var dir = shot.dir;
+            if (n_pellets > 1 and pi > 0) {
+                const phi = r.float(f32) * std.math.tau;
+                const rad = @tan(cone) * @sqrt(r.float(f32));
+                dir = dir.add(rt.scale(@cos(phi) * rad)).add(up.scale(@sin(phi) * rad)).norm();
+            }
+            const max_range: f32 = if (melee) MELEE_RANGE else 150;
+            var origin = shot.origin;
+            var travelled: f32 = 0;
+            var mult: f32 = 1;
+            var walls: u8 = 0;
+            while (true) {
+                const left = max_range - travelled;
+                if (left <= 0) break;
+                const world = g.map.raycast(origin, dir, left);
+                var best_t: f32 = if (world) |h| h.t else left;
+                var hit_agent: ?u8 = null;
+                var hit_part: u2 = 0; // 0 head, 1 body, 2 leg
+                for (0..g.num_agents) |vi| {
+                    if (vi == idx or g.agents[vi].team == shooter.team) continue;
+                    const v = if (view_tick) |vt| g.rewoundAgent(vi, vt) else g.agents[vi];
+                    if (!v.alive) continue;
+                    const boxes = [3]Aabb{ v.headBox(), v.bodyBox(), v.legBox() };
+                    for (boxes, 0..) |b, part| {
+                        if (b.raycast(origin, dir, best_t)) |h| {
+                            if (h.t < best_t) {
+                                best_t = h.t;
+                                hit_agent = @intCast(vi);
+                                hit_part = @intCast(part);
+                            }
+                        }
                     }
                 }
+                const end = origin.add(dir.scale(best_t));
+                if (pi == 0) tracer_end = end;
+                if (hit_agent) |vi| {
+                    var d = w.damageAt(travelled + best_t, hit_part) * mult;
+                    if (melee) {
+                        d = if (shot.alt) 75 else 50;
+                        // from behind: double
+                        const vf = m.dirFromAngles(g.agents[vi].yaw, 0);
+                        if (vf.dot(dir) > 0.5) d *= 2;
+                    }
+                    dmg_acc[vi] += d;
+                    head_acc[vi] = head_acc[vi] or hit_part == 0;
+                    hit_pos[vi] = end;
+                    break;
+                }
+                const h = world orelse break;
+                // try to punch through the wall
+                const depth = w.pen.depth();
+                if (walls > 0 or depth <= 0) {
+                    if (pi == 0) g.emit(.{ .kind = .impact, .pos = end, .normal = h.normal, .agent = idx });
+                    break;
+                }
+                var exit_d: ?f32 = null;
+                var t: f32 = 0.04;
+                while (t <= depth) : (t += 0.04) {
+                    const p = end.add(dir.scale(t));
+                    const probe: Aabb = .{ .min = p.sub(.{ .x = 0.005, .y = 0.005, .z = 0.005 }), .max = p.add(.{ .x = 0.005, .y = 0.005, .z = 0.005 }) };
+                    if (!g.map.overlapsAny(probe)) {
+                        exit_d = t;
+                        break;
+                    }
+                }
+                if (pi == 0) g.emit(.{ .kind = .impact, .pos = end, .normal = h.normal, .agent = idx });
+                const ed = exit_d orelse break;
+                travelled += best_t + ed;
+                origin = end.add(dir.scale(ed + 0.01));
+                mult *= w.pen.dmgMult();
+                walls += 1;
             }
         }
-        const end = origin.add(dir.scale(best_t));
-        g.emit(.{ .kind = .shot, .pos = origin, .end = end, .agent = idx, .weapon = wid });
-        bots.hearNoise(g, idx, origin, 45);
-        if (hit_agent) |vi| {
-            const dmg = switch (hit_part) {
-                0 => w.dmg_head,
-                1 => w.dmg_body,
-                else => w.dmg_leg,
-            };
-            g.emit(.{ .kind = .hit, .pos = end, .agent = idx, .other = vi, .head = hit_part == 0 });
-            g.damage(vi, idx, dmg, wid, hit_part == 0);
-        } else if (world) |h| {
-            g.emit(.{ .kind = .impact, .pos = end, .normal = h.normal, .agent = idx });
+
+        g.emit(.{ .kind = .shot, .pos = shot.origin, .end = tracer_end, .agent = idx, .weapon = shot.weapon });
+        if (!melee) bots.hearNoise(g, idx, shot.origin, 45);
+        for (0..g.num_agents) |vi| {
+            if (dmg_acc[vi] <= 0) continue;
+            g.emit(.{ .kind = .hit, .pos = hit_pos[vi], .agent = idx, .other = @intCast(vi), .head = head_acc[vi] });
+            g.damage(@intCast(vi), idx, dmg_acc[vi], shot.weapon, head_acc[vi]);
         }
     }
 
     pub fn damage(g: *Game, victim: u8, attacker: u8, amount: f32, wid: WeaponId, head: bool) void {
         const v = &g.agents[victim];
         if (!v.alive) return;
-        const absorbed = @min(v.armor, amount * 0.66);
+        const absorbed = @min(v.armor, amount * wpn.ARMOR_ABSORB);
         v.armor -= absorbed;
         v.hp -= amount - absorbed;
+        v.tag_t = TAG_TIME;
+        v.tag_mult = TAG_SPEED_MULT;
         bots.onDamaged(g, victim, attacker);
         if (v.hp <= 0) g.killAgent(victim, attacker, wid, head);
     }
@@ -1233,6 +1456,7 @@ pub fn refillAmmo(a: *Agent) void {
     const s = wpn.get(a.secondary);
     a.mag[1] = s.mag;
     a.reserve[1] = s.reserve;
+    a.mag[2] = 1;
 }
 
 pub fn insideSpawn(pos: Vec3, team: Team) bool {
@@ -1274,8 +1498,8 @@ test "stepAgent is deterministic" {
     var a: Agent = .{ .alive = true, .pos = mapmod.cellCenter(.{ .c = 20, .r = 32 }) };
     var b = a;
     var cmd: Cmd = .{ .forward = 1, .yaw = 0.3, .fire = true };
-    a.mag = .{ 10, 12 };
-    b.mag = .{ 10, 12 };
+    a.mag = .{ 10, 12, 1 };
+    b.mag = .{ 10, 12, 1 };
     for (0..200) |i| {
         cmd.seq = @intCast(i);
         cmd.jump = i % 50 == 0;
@@ -1302,13 +1526,101 @@ test "practice: death restarts the round, loadout kept, restart cmd" {
     try std.testing.expectEqual(Phase.action, g.phase);
 
     // die with a bought rifle: comes back quickly with it, round number unchanged
-    g.agents[0].primary = .warden;
+    g.agents[0].primary = .halberd;
     const round = g.round;
-    g.killAgent(0, 5, .warden, false);
+    g.killAgent(0, 5, .halberd, false);
     var t: u32 = 0;
     while (!g.agents[0].alive and t < TICK_RATE * 3) : (t += 1) g.update(TICK_DT, &cmds);
     try std.testing.expect(g.agents[0].alive);
     try std.testing.expect(t < TICK_RATE * 2);
     try std.testing.expectEqual(round, g.round);
-    try std.testing.expectEqual(@as(?wpn.WeaponId, .warden), g.agents[0].primary);
+    try std.testing.expectEqual(@as(?wpn.WeaponId, .halberd), g.agents[0].primary);
+}
+
+fn testAgent(w: WeaponId) Agent {
+    var a: Agent = .{ .alive = true, .on_ground = true };
+    a.primary = w;
+    a.slot = .primary;
+    refillAmmo(&a);
+    a.pos = mapmod.cellCenter(mapmod.cellAt(.{ .x = 0, .z = 0 }));
+    return a;
+}
+
+/// Ticks to reach a stop (or the accuracy deadzone) from full rifle run speed.
+fn ticksToSlow(counter: bool, threshold: f32) u32 {
+    const map = Map.init();
+    var a = testAgent(.halberd);
+    // find an open spot: walk along x on an empty floor
+    a.pos = .{ .x = 0, .y = 0, .z = 0 };
+    a.vel = .{ .x = wpn.get(.halberd).run_speed };
+    var ticks: u32 = 0;
+    // signed: a counter-strafe crosses zero and starts moving the other way
+    while (a.vel.x > threshold and ticks < 200) : (ticks += 1) {
+        // yaw 0: "right" is +x, the direction of travel; counter-strafe
+        // presses the opposite (left) key
+        const cmd: Cmd = .{ .seq = ticks, .yaw = 0, .forward = 0, .right = if (counter) -1 else 0 };
+        _ = stepAgent(&map, &a, cmd, TICK_DT, .{ .idx = 0, .buy_phase = false, .fire_allowed = true, .rooted = false });
+        a.pos = .zero; // ignore collisions
+        a.on_ground = true;
+        a.vel.y = 0;
+    }
+    return ticks;
+}
+
+test "movement: stop times match the measured values" {
+    const w = wpn.get(.halberd);
+    // releasing the key: full stop ~0.17 s
+    const release = @as(f32, @floatFromInt(ticksToSlow(false, 0.001))) * TICK_DT;
+    try std.testing.expect(release > 0.15 and release < 0.19);
+    // counter-strafe: full stop ~0.16 s
+    const counter = @as(f32, @floatFromInt(ticksToSlow(true, 0.001))) * TICK_DT;
+    try std.testing.expect(counter > 0.14 and counter < 0.18);
+    // inside the accuracy deadzone (27.5% of max) after ~0.11 s
+    const dz = @as(f32, @floatFromInt(ticksToSlow(true, w.deadzone * w.run_speed))) * TICK_DT;
+    try std.testing.expect(dz > 0.08 and dz < 0.13);
+}
+
+test "weapons: falloff, speeds, move error" {
+    try std.testing.expectApproxEqAbs(@as(f32, 5.4), wpn.get(.halberd).run_speed, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 5.7375), wpn.get(.vesper).run_speed, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 6.75), wpn.get(.blade).run_speed, 0.001);
+    // standing inside the deadzone: no movement error
+    try std.testing.expectEqual(@as(f32, 0), moveError(wpn.get(.halberd), 1.4, false));
+    // full run with a rifle: full run error
+    try std.testing.expectApproxEqAbs(@as(f32, 6), moveError(wpn.get(.halberd), 5.4, false), 0.001);
+    try std.testing.expectEqual(@as(f32, 33.15), wpn.get(.mistral).damageAt(10, 2));
+}
+
+test "weapons: aimed burst fires exactly 3 rounds per click" {
+    const map = Map.init();
+    var a = testAgent(.mason);
+    var shots: u32 = 0;
+    var t: u32 = 0;
+    while (t < TICK_RATE / 3) : (t += 1) {
+        const cmd: Cmd = .{ .seq = t, .fire = t == 0, .scope = true };
+        const out = stepAgent(&map, &a, cmd, TICK_DT, .{ .idx = 0, .buy_phase = false, .fire_allowed = true, .rooted = false });
+        if (out.shot != null) shots += 1;
+        a.pos = .zero;
+        a.on_ground = true;
+    }
+    try std.testing.expectEqual(@as(u32, 3), shots);
+}
+
+test "weapons: heavy MG fire rate ramps up" {
+    const map = Map.init();
+    var a = testAgent(.torrent);
+    var first_half: u32 = 0;
+    var later: u32 = 0;
+    var t: u32 = 0;
+    while (t < TICK_RATE * 2) : (t += 1) {
+        const out = stepAgent(&map, &a, .{ .seq = t, .fire = true }, TICK_DT, .{ .idx = 0, .buy_phase = false, .fire_allowed = true, .rooted = false });
+        a.pos = .zero;
+        a.on_ground = true;
+        if (out.shot != null) {
+            if (t < TICK_RATE / 2) first_half += 1 else if (t >= TICK_RATE * 3 / 2) later += 1;
+        }
+    }
+    // 0.5 s at ~12-13.8 rps vs 0.5 s at 15.6 rps
+    try std.testing.expect(first_half >= 5 and first_half <= 7);
+    try std.testing.expect(later >= 7 and later <= 8);
 }
