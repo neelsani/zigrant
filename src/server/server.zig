@@ -17,7 +17,7 @@ const MAX_QUEUED_BEFORE_DROP = 12;
 
 const ClientSlot = struct {
     active: bool = false,
-    addr: udp.Address = undefined,
+    addr: Peer = undefined,
     nonce: u32 = 0,
     agent: u8 = 0,
     autopilot: bool = false,
@@ -62,76 +62,82 @@ pub const Options = struct {
     practice: bool = false,
     /// everyone gets max credits each round (demo recording)
     rich: bool = false,
+    /// many rooms, made on demand (quick play, private rooms with codes);
+    /// otherwise one room that every client joins
+    lobby: bool = false,
+    max_rooms: usize = 8,
+    /// also accept WebSocket clients on this TCP address (lobby servers
+    /// behind a TLS proxy); null: UDP only
+    ws_addr: ?udp.Address = null,
+    /// no UDP socket (a lobby reached only through the WebSocket proxy)
+    no_udp: bool = false,
 };
 
-pub const Server = struct {
-    io: std.Io,
-    sock: udp.Socket,
+/// Who a packet came from: a UDP address or a WebSocket connection.
+pub const Peer = union(enum) {
+    udp: udp.Address,
+    ws: u32,
+
+    pub fn eql(a: *const Peer, b: *const Peer) bool {
+        return switch (a.*) {
+            .udp => |x| b.* == .udp and x.eql(&b.udp),
+            .ws => |x| b.* == .ws and x == b.ws,
+        };
+    }
+};
+
+const ws = if (udp.is_web) struct {
+    pub const Hub = void;
+} else @import("ws.zig");
+
+/// Seconds a lobby room lives on with no humans in it.
+const EMPTY_ROOM_TTL_NS: i96 = 60 * std.time.ns_per_s;
+
+/// One match: a game, its clients, and the bots filling the other slots.
+pub const Room = struct {
+    server: *Server,
     g: game.Game,
     clients: [MAX_CLIENTS]ClientSlot = @splat(.{}),
     default_names: [game.MAX_AGENTS][16]u8 = undefined,
     default_name_lens: [game.MAX_AGENTS]u8 = undefined,
-    recv_buf: [proto.MAX_PACKET]u8 = undefined,
-    send_buf: [proto.MAX_PACKET]u8 = undefined,
+    code: [proto.ROOM_CODE_LEN]u8 = @splat(' '),
+    code_len: u8 = 0,
+    private: bool = false,
+    /// when the last human left (0: someone is here)
+    empty_since: i96 = 0,
 
-    pub fn init(s: *Server, io: std.Io, opts: Options) !void {
-        const addr = if (opts.local_only) udp.loopback(opts.port) else udp.any(opts.port);
-        s.* = .{
-            .io = io,
-            .sock = try udp.Socket.open(io, addr),
-            .g = game.Game.init(opts.seed, opts.difficulty),
-        };
-        s.g.rich = opts.rich;
-        if (opts.practice) {
-            s.g.practice = true;
-            s.g.restartMatch(); // re-run round setup with practice rules
+    fn init(r: *Room, s: *Server, seed: u64) void {
+        r.* = .{ .server = s, .g = game.Game.init(seed, s.opts.difficulty) };
+        r.g.rich = s.opts.rich;
+        if (s.opts.practice) {
+            r.g.practice = true;
+            r.g.restartMatch(); // re-run round setup with practice rules
         }
-        for (s.g.agents[0..s.g.num_agents], 0..) |a, i| {
-            s.default_names[i] = a.name_buf;
-            s.default_name_lens[i] = a.name_len;
+        for (r.g.agents[0..r.g.num_agents], 0..) |a, i| {
+            r.default_names[i] = a.name_buf;
+            r.default_name_lens[i] = a.name_len;
         }
+        r.empty_since = udp.nowNs(s.io);
     }
 
-    pub fn deinit(s: *Server) void {
-        s.sock.close();
+    pub fn codeSlice(r: *const Room) []const u8 {
+        return r.code[0..r.code_len];
     }
 
-    pub fn port(s: *const Server) u16 {
-        return s.sock.localPort();
+    pub fn humans(r: *const Room) usize {
+        var n: usize = 0;
+        for (r.clients) |c| n += @intFromBool(c.active);
+        return n;
     }
 
-    /// Run until `stop` becomes true.
-    pub fn run(s: *Server, stop: *const std.atomic.Value(bool)) void {
-        const tick_ns: i96 = std.time.ns_per_s / game.TICK_RATE;
-        var next = udp.nowNs(s.io);
-        while (!stop.load(.acquire)) {
-            // wait for packets until the next tick is due
-            while (true) {
-                const now = udp.nowNs(s.io);
-                if (now >= next) break;
-                if (s.sock.pollTimeout(&s.recv_buf, next - now)) |pkt| s.handlePacket(pkt.from, pkt.data);
-            }
-            s.tick();
-            next += tick_ns;
-            // if we fell far behind (debugger, sleep), don't spiral
-            const now = udp.nowNs(s.io);
-            if (now - next > tick_ns * 16) next = now;
-        }
-    }
-
-    /// Drain pending packets without blocking (used by tests).
-    pub fn pumpPackets(s: *Server) void {
-        while (s.sock.poll(&s.recv_buf)) |pkt| s.handlePacket(pkt.from, pkt.data);
-    }
-
-    pub fn tick(s: *Server) void {
-        const now = udp.nowNs(s.io);
+    fn tick(r: *Room, now: i96) void {
         var cmds: [game.MAX_AGENTS]Cmd = @splat(.{});
-        for (&s.clients) |*c| {
+        for (&r.clients) |*c| {
             if (!c.active) continue;
             if (now - c.last_recv_ns > proto.TIMEOUT_NS) {
-                log.info("client on agent {d} timed out", .{c.agent});
-                s.dropClient(c);
+                log.info("[{s}] client on agent {d} timed out", .{ r.codeSlice(), c.agent });
+                r.server.closePeer(&c.addr);
+                r.dropClient(c);
                 continue;
             }
             // keep the jitter buffer short so input latency stays low
@@ -154,17 +160,20 @@ pub const Server = struct {
                 cmds[c.agent] = rep;
             }
         }
-        s.g.update(game.TICK_DT, &cmds);
-        if (s.g.tick % proto.SNAPSHOT_INTERVAL == 0) s.sendSnapshots();
+        r.g.update(game.TICK_DT, &cmds);
+        if (r.g.tick % proto.SNAPSHOT_INTERVAL == 0) r.sendSnapshots(now);
+        if (r.humans() == 0) {
+            if (r.empty_since == 0) r.empty_since = now;
+        } else r.empty_since = 0;
     }
 
-    fn sendSnapshots(s: *Server) void {
-        for (&s.clients) |*c| {
+    fn sendSnapshots(r: *Room, now: i96) void {
+        const s = r.server;
+        for (&r.clients) |*c| {
             if (!c.active) continue;
             var w = wire.Writer.init(&s.send_buf);
-            const now = udp.nowNs(s.io);
             const hold = @divTrunc(now - c.echo_recv_ns, 100 * std.time.ns_per_us);
-            proto.writeSnapshot(&w, &s.g, c.agent, .{
+            proto.writeSnapshot(&w, &r.g, c.agent, .{
                 .ack_seq = c.last_processed_seq,
                 .ack_event = c.ack_event,
                 .queue_depth = @intCast(@min(c.q_len, 255)),
@@ -175,86 +184,60 @@ pub const Server = struct {
                 log.warn("snapshot overflow for agent {d}", .{c.agent});
                 continue;
             }
-            s.sock.send(&c.addr, w.written());
+            s.send(&c.addr, w.written());
         }
     }
 
-    fn findClient(s: *Server, addr: *const udp.Address) ?*ClientSlot {
-        for (&s.clients) |*c| {
-            if (c.active and c.addr.eql(addr)) return c;
+    pub fn findClient(r: *Room, peer: *const Peer) ?*ClientSlot {
+        for (&r.clients) |*c| {
+            if (c.active and c.addr.eql(peer)) return c;
         }
         return null;
     }
 
-    fn handlePacket(s: *Server, from: udp.Address, data: []const u8) void {
-        var r = wire.Reader.init(data);
-        const t = proto.readHeader(&r) orelse return;
-        switch (t) {
-            .connect => {
-                const req = proto.readConnect(&r) orelse return;
-                s.handleConnect(from, req);
-            },
-            .input => {
-                const c = s.findClient(&from) orelse return;
-                var buf: [64]Cmd = undefined;
-                const in = proto.readInput(&r, &buf) orelse return;
-                c.last_recv_ns = udp.nowNs(s.io);
-                c.echo_time = in.hdr.client_time;
-                c.echo_recv_ns = c.last_recv_ns;
-                if (in.hdr.ack_event != 0 and seqNewer(in.hdr.ack_event, c.ack_event)) c.ack_event = in.hdr.ack_event;
-                for (in.cmds) |cmd| {
-                    if (!c.has_received or seqNewer32(cmd.seq, c.last_received_seq)) {
-                        c.push(cmd);
-                        c.last_received_seq = cmd.seq;
-                        c.has_received = true;
-                    }
-                }
-            },
-            .disconnect => {
-                if (s.findClient(&from)) |c| {
-                    log.info("client on agent {d} disconnected", .{c.agent});
-                    s.dropClient(c);
-                }
-            },
-            else => {},
+    fn handleInput(r: *Room, c: *ClientSlot, rd: *wire.Reader) void {
+        var buf: [64]Cmd = undefined;
+        const in = proto.readInput(rd, &buf) orelse return;
+        c.last_recv_ns = udp.nowNs(r.server.io);
+        c.echo_time = in.hdr.client_time;
+        c.echo_recv_ns = c.last_recv_ns;
+        if (in.hdr.ack_event != 0 and seqNewer(in.hdr.ack_event, c.ack_event)) c.ack_event = in.hdr.ack_event;
+        for (in.cmds) |cmd| {
+            if (!c.has_received or seqNewer32(cmd.seq, c.last_received_seq)) {
+                c.push(cmd);
+                c.last_received_seq = cmd.seq;
+                c.has_received = true;
+            }
         }
     }
 
-    fn handleConnect(s: *Server, from: udp.Address, req: proto.Connect) void {
-        var w = wire.Writer.init(&s.send_buf);
-        // duplicate connect (accept was lost): resend accept
-        if (s.findClient(&from)) |c| {
-            if (c.nonce == req.nonce) {
-                proto.writeAccept(&w, .{ .nonce = c.nonce, .agent = c.agent, .tick = s.g.tick });
-                s.sock.send(&from, w.written());
-                return;
-            }
-            s.dropClient(c);
-        }
-        const slot = for (&s.clients) |*c| {
+    fn accept(r: *Room, c: *const ClientSlot) proto.Accept {
+        var a: proto.Accept = .{ .nonce = c.nonce, .agent = c.agent, .tick = r.g.tick, .private = r.private };
+        a.room = r.code;
+        a.room_len = r.code_len;
+        return a;
+    }
+
+    /// Seat a new client, or null if the room has no slot for one.
+    fn join(r: *Room, from: Peer, req: proto.Connect) ?*ClientSlot {
+        const slot = for (&r.clients) |*c| {
             if (!c.active) break c;
-        } else null;
-        const agent = s.pickAgent();
-        if (slot == null or agent == null) {
-            proto.writeHeader(&w, .reject);
-            w.u8_(@intFromEnum(proto.RejectReason.full));
-            s.sock.send(&from, w.written());
-            return;
-        }
-        const c = slot.?;
+        } else return null;
+        const agent = r.pickAgent() orelse return null;
+        const c = slot;
         c.* = .{
             .active = true,
             .addr = from,
             .nonce = req.nonce,
-            .agent = agent.?,
+            .agent = agent,
             .autopilot = req.autopilot,
-            .last_recv_ns = udp.nowNs(s.io),
-            .ack_event = s.g.next_event_id -% 1,
+            .last_recv_ns = udp.nowNs(r.server.io),
+            .ack_event = r.g.next_event_id -% 1,
         };
-        const a = &s.g.agents[c.agent];
+        const a = &r.g.agents[c.agent];
         a.controller = if (req.autopilot) .bot else .human;
         if (req.name.len > 0) a.setName(req.name);
-        if (s.g.practice and a.controller == .human) {
+        if (r.g.practice and a.controller == .human) {
             // practice: you start with a clean loadout and unlimited money
             a.credits = game.MAX_CREDITS;
             a.primary = null;
@@ -263,35 +246,305 @@ pub const Server = struct {
             a.slot = .secondary;
             game.refillAmmo(a);
         }
-        log.info("'{s}' joined as agent {d} ({s})", .{ a.name(), c.agent, @tagName(a.team) });
-        proto.writeAccept(&w, .{ .nonce = c.nonce, .agent = c.agent, .tick = s.g.tick });
-        s.sock.send(&from, w.written());
+        r.empty_since = 0;
+        log.info("[{s}] '{s}' joined as agent {d} ({s})", .{ r.codeSlice(), a.name(), c.agent, @tagName(a.team) });
+        return c;
     }
 
     /// First bot-controlled agent on the team with fewer connected clients.
-    fn pickAgent(s: *Server) ?u8 {
+    fn pickAgent(r: *Room) ?u8 {
         var taken: [game.MAX_AGENTS]bool = @splat(false);
         var per_squad: [2]u32 = .{ 0, 0 };
-        for (s.clients) |c| {
+        for (r.clients) |c| {
             if (!c.active) continue;
             taken[c.agent] = true;
-            per_squad[s.g.agents[c.agent].squad] += 1;
+            per_squad[r.g.agents[c.agent].squad] += 1;
         }
         const pref: u1 = if (per_squad[0] <= per_squad[1]) 0 else 1;
         for ([_]u1{ pref, ~pref }) |sq| {
-            for (s.g.agents[0..s.g.num_agents], 0..) |a, i| {
+            for (r.g.agents[0..r.g.num_agents], 0..) |a, i| {
                 if (a.squad == sq and !taken[i]) return @intCast(i);
             }
         }
         return null;
     }
 
-    fn dropClient(s: *Server, c: *ClientSlot) void {
-        const a = &s.g.agents[c.agent];
+    fn dropClient(r: *Room, c: *ClientSlot) void {
+        const a = &r.g.agents[c.agent];
         a.controller = .bot;
-        a.name_buf = s.default_names[c.agent];
-        a.name_len = s.default_name_lens[c.agent];
+        a.name_buf = r.default_names[c.agent];
+        a.name_len = r.default_name_lens[c.agent];
         c.active = false;
+    }
+};
+
+pub const Server = struct {
+    io: std.Io,
+    opts: Options,
+    sock: ?udp.Socket = null,
+    wsh: if (udp.is_web) void else ?*ws.Hub = if (udp.is_web) {} else null,
+    rooms: []?*Room = &.{},
+    rng: std.Random.DefaultPrng,
+    recv_buf: [ws_msg_max]u8 = undefined,
+    send_buf: [proto.MAX_PACKET]u8 = undefined,
+
+    const ws_msg_max = if (udp.is_web) proto.MAX_PACKET else ws.MAX_MSG;
+    const alloc = shared.heap;
+
+    pub fn init(s: *Server, io: std.Io, opts: Options) !void {
+        s.* = .{ .io = io, .opts = opts, .rng = .init(opts.seed ^ 0x9E37_79B9_7F4A_7C15) };
+        errdefer s.deinit();
+        if (!opts.no_udp) {
+            const addr = if (opts.local_only) udp.loopback(opts.port) else udp.any(opts.port);
+            s.sock = try udp.Socket.open(io, addr);
+        }
+        if (!udp.is_web) if (opts.ws_addr) |wa| {
+            const h = try alloc.create(ws.Hub);
+            try h.start(io, wa);
+            s.wsh = h;
+        };
+        s.rooms = try alloc.alloc(?*Room, if (opts.lobby) opts.max_rooms else 1);
+        @memset(s.rooms, null);
+        if (!opts.lobby) _ = try s.openRoom(false);
+    }
+
+    pub fn deinit(s: *Server) void {
+        if (s.sock) |*k| k.close();
+        s.sock = null;
+        for (s.rooms) |*r| if (r.*) |room| {
+            alloc.destroy(room);
+            r.* = null;
+        };
+        if (s.rooms.len > 0) alloc.free(s.rooms);
+        s.rooms = &.{};
+        // the WebSocket hub's threads live as long as the process
+    }
+
+    pub fn port(s: *const Server) u16 {
+        return if (s.sock) |*k| k.localPort() else 0;
+    }
+
+    pub fn wsPort(s: *const Server) u16 {
+        if (udp.is_web) return 0;
+        return if (s.wsh) |h| h.port() else 0;
+    }
+
+    /// The first room (the only one on a single-room server).
+    pub fn mainRoom(s: *Server) *Room {
+        return s.rooms[0].?;
+    }
+
+    /// Run until `stop` becomes true.
+    pub fn run(s: *Server, stop: *const std.atomic.Value(bool)) void {
+        const tick_ns: i96 = std.time.ns_per_s / game.TICK_RATE;
+        // with WebSocket clients, check their queue at least this often
+        const ws_wait: i96 = std.time.ns_per_ms;
+        var next = udp.nowNs(s.io);
+        while (!stop.load(.acquire)) {
+            // wait for packets until the next tick is due
+            while (true) {
+                const now = udp.nowNs(s.io);
+                if (now >= next) break;
+                s.pumpWs();
+                var wait = next - now;
+                if (s.hasWs()) wait = @min(wait, ws_wait);
+                if (s.sock) |*k| {
+                    if (k.pollTimeout(&s.recv_buf, wait)) |pkt| s.handlePacket(.{ .udp = pkt.from }, pkt.data);
+                } else s.io.sleep(.fromNanoseconds(@intCast(wait)), .awake) catch {};
+            }
+            s.tick();
+            next += tick_ns;
+            // if we fell far behind (debugger, sleep), don't spiral
+            const now = udp.nowNs(s.io);
+            if (now - next > tick_ns * 16) next = now;
+        }
+    }
+
+    fn hasWs(s: *const Server) bool {
+        if (udp.is_web) return false;
+        return s.wsh != null;
+    }
+
+    /// Drain pending packets without blocking.
+    pub fn pumpPackets(s: *Server) void {
+        if (s.sock) |*k| while (k.poll(&s.recv_buf)) |pkt| s.handlePacket(.{ .udp = pkt.from }, pkt.data);
+        s.pumpWs();
+    }
+
+    fn pumpWs(s: *Server) void {
+        if (udp.is_web) return;
+        const h = s.wsh orelse return;
+        while (h.poll(&s.recv_buf)) |msg| switch (msg.kind) {
+            .packet => s.handlePacket(.{ .ws = msg.from }, msg.data),
+            .text => s.handleText(msg.from, msg.data),
+            .closed => {
+                const peer: Peer = .{ .ws = msg.from };
+                if (s.findClient(&peer)) |f| {
+                    log.info("[{s}] client on agent {d} left", .{ f.room.codeSlice(), f.client.agent });
+                    f.room.dropClient(f.client);
+                }
+            },
+        };
+    }
+
+    /// Text messages over the WebSocket: sign-in (accounts.zig).
+    fn handleText(s: *Server, from: u32, data: []const u8) void {
+        _ = s;
+        _ = from;
+        _ = data;
+    }
+
+    pub fn tick(s: *Server) void {
+        const now = udp.nowNs(s.io);
+        for (s.rooms) |*slot| {
+            const r = slot.* orelse continue;
+            r.tick(now);
+            if (s.opts.lobby and r.empty_since != 0 and now - r.empty_since > EMPTY_ROOM_TTL_NS) {
+                log.info("room {s} closed (empty)", .{r.codeSlice()});
+                alloc.destroy(r);
+                slot.* = null;
+            }
+        }
+    }
+
+    pub fn send(s: *Server, to: *const Peer, data: []const u8) void {
+        switch (to.*) {
+            .udp => |a| if (s.sock) |*k| k.send(&a, data),
+            .ws => |id| if (!udp.is_web) if (s.wsh) |h| h.send(id, data),
+        }
+    }
+
+    fn closePeer(s: *Server, p: *const Peer) void {
+        switch (p.*) {
+            .udp => {},
+            .ws => |id| if (!udp.is_web) if (s.wsh) |h| h.close(id),
+        }
+    }
+
+    const Found = struct { room: *Room, client: *ClientSlot };
+
+    fn findClient(s: *Server, peer: *const Peer) ?Found {
+        for (s.rooms) |slot| {
+            const r = slot orelse continue;
+            if (r.findClient(peer)) |c| return .{ .room = r, .client = c };
+        }
+        return null;
+    }
+
+    fn handlePacket(s: *Server, from: Peer, data: []const u8) void {
+        var rd = wire.Reader.init(data);
+        const t = proto.readHeader(&rd) orelse {
+            s.maybeRejectVersion(from, data);
+            return;
+        };
+        switch (t) {
+            .connect => {
+                const req = proto.readConnect(&rd) orelse return;
+                s.handleConnect(from, req);
+            },
+            .input => {
+                const f = s.findClient(&from) orelse return;
+                f.room.handleInput(f.client, &rd);
+            },
+            .disconnect => {
+                if (s.findClient(&from)) |f| {
+                    log.info("[{s}] client on agent {d} disconnected", .{ f.room.codeSlice(), f.client.agent });
+                    f.room.dropClient(f.client);
+                }
+            },
+            else => {},
+        }
+    }
+
+    /// A connect from another protocol version: say so, so the client can
+    /// tell its player instead of timing out.
+    fn maybeRejectVersion(s: *Server, from: Peer, data: []const u8) void {
+        var rd = wire.Reader.init(data);
+        if (rd.u32_() != proto.MAGIC) return;
+        if (rd.u8_() == proto.VERSION) return;
+        if (rd.u8_() != @intFromEnum(proto.MsgType.connect)) return;
+        s.reject(from, .version);
+    }
+
+    fn reject(s: *Server, to: Peer, why: proto.RejectReason) void {
+        var w = wire.Writer.init(&s.send_buf);
+        proto.writeHeader(&w, .reject);
+        w.u8_(@intFromEnum(why));
+        s.send(&to, w.written());
+    }
+
+    fn handleConnect(s: *Server, from: Peer, req: proto.Connect) void {
+        // duplicate connect (accept was lost): resend accept
+        if (s.findClient(&from)) |f| {
+            if (f.client.nonce == req.nonce) {
+                var w = wire.Writer.init(&s.send_buf);
+                proto.writeAccept(&w, f.room.accept(f.client));
+                s.send(&from, w.written());
+                return;
+            }
+            f.room.dropClient(f.client);
+        }
+        const room = s.roomFor(req) catch |e| {
+            s.reject(from, switch (e) {
+                error.NoRoom => .no_room,
+                error.Busy => .busy,
+            });
+            return;
+        };
+        const c = room.join(from, req) orelse {
+            s.reject(from, .full);
+            return;
+        };
+        var w = wire.Writer.init(&s.send_buf);
+        proto.writeAccept(&w, room.accept(c));
+        s.send(&from, w.written());
+    }
+
+    fn roomFor(s: *Server, req: proto.Connect) error{ NoRoom, Busy }!*Room {
+        if (!s.opts.lobby) return s.mainRoom();
+        switch (req.request) {
+            .join => {
+                for (s.rooms) |slot| {
+                    const r = slot orelse continue;
+                    if (std.ascii.eqlIgnoreCase(r.codeSlice(), req.room)) return r;
+                }
+                return error.NoRoom;
+            },
+            .create => return s.openRoom(true),
+            .quick => {
+                // the public match with the most players that still has room
+                var best: ?*Room = null;
+                for (s.rooms) |slot| {
+                    const r = slot orelse continue;
+                    if (r.private or r.g.phase == .match_end or r.pickAgent() == null) continue;
+                    if (best == null or r.humans() > best.?.humans()) best = r;
+                }
+                return best orelse s.openRoom(false);
+            },
+        }
+    }
+
+    fn openRoom(s: *Server, private: bool) error{Busy}!*Room {
+        const slot = for (s.rooms) |*r| {
+            if (r.* == null) break r;
+        } else return error.Busy;
+        const r = alloc.create(Room) catch return error.Busy;
+        r.init(s, s.rng.random().int(u64));
+        r.private = private;
+        if (s.opts.lobby) {
+            // a code nobody else is using
+            while (true) {
+                for (&r.code) |*ch| ch.* = proto.ROOM_ALPHABET[s.rng.random().uintLessThan(usize, proto.ROOM_ALPHABET.len)];
+                r.code_len = proto.ROOM_CODE_LEN;
+                const clash = for (s.rooms) |o| {
+                    if (o != null and std.mem.eql(u8, o.?.codeSlice(), r.codeSlice())) break true;
+                } else false;
+                if (!clash) break;
+            }
+            log.info("room {s} opened ({s})", .{ r.codeSlice(), if (private) "private" else "public" });
+        }
+        slot.* = r;
+        return r;
     }
 };
 

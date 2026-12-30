@@ -176,6 +176,14 @@ pub const Agent = struct {
 
     kills: u32 = 0,
     deaths: u32 = 0,
+    assists: u32 = 0,
+    /// match stats: health + shield taken off enemies, and shots that hit
+    /// an enemy (any part / the head)
+    damage_dealt: u32 = 0,
+    hits: u32 = 0,
+    headshots: u32 = 0,
+    /// who has damaged this agent since it spawned (for assists)
+    hurt_by: [MAX_AGENTS]bool = @splat(false),
     death_t: f32 = 0,
 
     use_t: f32 = 0,
@@ -768,6 +776,7 @@ pub const Game = struct {
             }
             a.alive = true;
             a.hp = 100;
+            a.hurt_by = @splat(false);
             a.slot = if (a.primary != null) .primary else .secondary;
             refillAmmo(a);
             a.vel = .zero;
@@ -875,6 +884,10 @@ pub const Game = struct {
             a.credits = 800;
             a.kills = 0;
             a.deaths = 0;
+            a.assists = 0;
+            a.damage_dealt = 0;
+            a.hits = 0;
+            a.headshots = 0;
         }
         g.startRound(true);
     }
@@ -1270,8 +1283,16 @@ pub const Game = struct {
         const v = &g.agents[victim];
         if (!v.alive) return;
         const absorbed = @min(v.armor, amount * wpn.ARMOR_ABSORB);
+        const before = v.hp + v.armor;
         v.armor -= absorbed;
         v.hp -= amount - absorbed;
+        const at = &g.agents[attacker];
+        if (attacker != victim and at.team != v.team) {
+            at.damage_dealt += @intFromFloat(@max(0, before - @max(v.hp, 0) - v.armor));
+            at.hits += 1;
+            if (head) at.headshots += 1;
+            v.hurt_by[attacker] = true;
+        }
         v.tag_t = TAG_TIME;
         v.tag_mult = TAG_SPEED_MULT;
         bots.onDamaged(g, victim, attacker);
@@ -1297,6 +1318,9 @@ pub const Game = struct {
             if (ka.team != v.team) {
                 ka.kills += 1;
                 ka.credits = @min(MAX_CREDITS, ka.credits + 200);
+                for (g.agents[0..g.num_agents], 0..) |*o, oi| {
+                    if (oi != k and v.hurt_by[oi] and o.team == ka.team) o.assists += 1;
+                }
             }
         }
         g.emit(.{

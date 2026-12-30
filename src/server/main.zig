@@ -1,6 +1,12 @@
 //! zigrant-server: headless dedicated server.
 //!
 //!   zigrant-server [--port 27015] [--difficulty easy|normal|hard] [--local]
+//!                  [--lobby [--rooms N] [--ws ADDR:PORT] [--no-udp]]
+//!
+//! Plain: one match that every client joins, over UDP. --lobby: many
+//! matches made on demand (quick play, private rooms with codes); --ws
+//! also takes WebSocket clients (browsers) on a TCP address, meant to sit
+//! behind a TLS proxy that forwards wss://.../play to it.
 const std = @import("std");
 const shared = @import("shared");
 const server = @import("server.zig");
@@ -26,8 +32,25 @@ pub fn main(init: std.process.Init) !void {
             };
         } else if (std.mem.eql(u8, a, "--local")) {
             opts.local_only = true;
+        } else if (std.mem.eql(u8, a, "--lobby")) {
+            opts.lobby = true;
+        } else if (std.mem.eql(u8, a, "--rooms") and i + 1 < args.len) {
+            i += 1;
+            opts.max_rooms = try std.fmt.parseInt(usize, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--ws") and i + 1 < args.len) {
+            i += 1;
+            opts.ws_addr = shared.net.udp.parseAddress(args[i], 8080) catch {
+                log.err("bad --ws address '{s}' (want IP:PORT)", .{args[i]});
+                return error.InvalidArgument;
+            };
+        } else if (std.mem.eql(u8, a, "--no-udp")) {
+            opts.no_udp = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("usage: zigrant-server [--port N] [--difficulty easy|normal|hard] [--local]\n", .{});
+            std.debug.print(
+                \\usage: zigrant-server [--port N] [--difficulty easy|normal|hard] [--local]
+                \\                      [--lobby [--rooms N] [--ws IP:PORT] [--no-udp]]
+                \\
+            , .{});
             return;
         } else {
             log.err("unknown argument '{s}'", .{a});
@@ -39,7 +62,9 @@ pub fn main(init: std.process.Init) !void {
     const srv = try arena.create(server.Server);
     try srv.init(init.io, opts);
     defer srv.deinit();
-    log.info("listening on UDP port {d} ({d} Hz tick, difficulty {s})", .{ srv.port(), shared.game.TICK_RATE, @tagName(opts.difficulty) });
+    if (srv.port() != 0) log.info("listening on UDP port {d} ({d} Hz tick, difficulty {s})", .{ srv.port(), shared.game.TICK_RATE, @tagName(opts.difficulty) });
+    if (srv.wsPort() != 0) log.info("WebSocket clients on TCP port {d} (/play)", .{srv.wsPort()});
+    if (opts.lobby) log.info("lobby: up to {d} rooms", .{opts.max_rooms});
 
     var stop: std.atomic.Value(bool) = .init(false);
     srv.run(&stop);

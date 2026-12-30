@@ -16,7 +16,7 @@ const Harness = struct {
         h.threaded = .init(std.testing.allocator, .{});
         const io = h.threaded.io();
         try h.srv.init(io, .{ .port = 0, .local_only = true, .seed = 99 });
-        try h.cl.init(io, udp.loopback(h.srv.port()), "Tester", false);
+        try h.cl.init(io, .{ .udp = udp.loopback(h.srv.port()) }, "Tester", false);
     }
 
     fn deinit(h: *Harness) void {
@@ -49,19 +49,19 @@ test "client connects, takes over an agent, and prediction matches the server" {
     try std.testing.expect(h.cl.state == .connected);
     try std.testing.expect(h.cl.have_snapshot);
     const me = h.cl.agent;
-    try std.testing.expectEqual(game.Controller.human, h.srv.g.agents[me].controller);
-    try std.testing.expectEqualStrings("Tester", h.srv.g.agents[me].name());
+    try std.testing.expectEqual(game.Controller.human, h.srv.mainRoom().g.agents[me].controller);
+    try std.testing.expectEqualStrings("Tester", h.srv.mainRoom().g.agents[me].name());
 
     // wait for the buy phase to end, then walk forward for a while
-    while (h.srv.g.phase == .buy) h.step(.{ .yaw = h.cl.pred.yaw });
+    while (h.srv.mainRoom().g.phase == .buy) h.step(.{ .yaw = h.cl.pred.yaw });
     const yaw = h.cl.pred.yaw;
     for (0..256) |_| h.step(.{ .forward = 1, .yaw = yaw });
     // settle: stop and let acks catch up
     for (0..64) |_| h.step(.{ .yaw = yaw });
 
-    const server_pos = h.srv.g.agents[me].pos;
+    const server_pos = h.srv.mainRoom().g.agents[me].pos;
     const pred_pos = h.cl.pred.pos;
-    try std.testing.expect(server_pos.dist(h.srv.g.agents[me].pos) < 1e-3);
+    try std.testing.expect(server_pos.dist(h.srv.mainRoom().g.agents[me].pos) < 1e-3);
     try std.testing.expect(pred_pos.dist(server_pos) < 0.05);
     try std.testing.expect(h.cl.world.tick > 0);
 }

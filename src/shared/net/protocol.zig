@@ -16,7 +16,7 @@ const Cmd = game.Cmd;
 const Vec3 = m.Vec3;
 
 pub const MAGIC: u32 = 0x5A47_5254; // "ZGRT"
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const DEFAULT_PORT: u16 = 27015;
 pub const MAX_PACKET = 1400;
 /// Snapshots go out every N ticks (128 / 2 = 64 Hz).
@@ -35,7 +35,38 @@ pub const MsgType = enum(u8) {
     disconnect,
 };
 
-pub const RejectReason = enum(u8) { full, version };
+pub const RejectReason = enum(u8) {
+    /// the room's human slots are taken
+    full,
+    version,
+    /// no room has that code
+    no_room,
+    /// the server can't open another room
+    busy,
+
+    pub fn text(r: RejectReason) []const u8 {
+        return switch (r) {
+            .full => "ROOM IS FULL",
+            .version => "SERVER RUNS ANOTHER VERSION",
+            .no_room => "NO ROOM WITH THAT CODE",
+            .busy => "SERVER IS FULL",
+        };
+    }
+};
+
+/// Room codes: 5 characters from an alphabet without look-alikes.
+pub const ROOM_CODE_LEN = 5;
+pub const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// What a connecting client asks for (ignored by a single-room server).
+pub const RoomRequest = enum(u8) {
+    /// any open public match (made if there's none)
+    quick,
+    /// a new private room, joined by its code
+    create,
+    /// the room with `Connect.room`
+    join,
+};
 
 pub fn writeHeader(w: *Writer, t: MsgType) void {
     w.u32_(MAGIC);
@@ -59,6 +90,9 @@ pub const Connect = struct {
     name: []const u8,
     /// debug: let the bot AI drive this client's agent
     autopilot: bool,
+    request: RoomRequest = .quick,
+    /// the code, for `.join`
+    room: []const u8 = "",
 };
 
 pub fn writeConnect(w: *Writer, c: Connect) void {
@@ -68,6 +102,10 @@ pub fn writeConnect(w: *Writer, c: Connect) void {
     const n = @min(c.name.len, 15);
     w.u8_(@intCast(n));
     w.bytes(c.name[0..n]);
+    w.u8_(@intFromEnum(c.request));
+    const rn = @min(c.room.len, ROOM_CODE_LEN);
+    w.u8_(@intCast(rn));
+    w.bytes(c.room[0..rn]);
 }
 
 pub fn readConnect(r: *Reader) ?Connect {
@@ -75,14 +113,27 @@ pub fn readConnect(r: *Reader) ?Connect {
     const ap = r.bool_();
     const n = r.u8_();
     const name = r.bytes(@min(n, 15));
-    if (r.err) return null;
-    return .{ .nonce = nonce, .name = name, .autopilot = ap };
+    const req = r.u8_();
+    const rn = r.u8_();
+    const room = r.bytes(@min(rn, ROOM_CODE_LEN));
+    if (r.err or req > @intFromEnum(RoomRequest.join)) return null;
+    return .{ .nonce = nonce, .name = name, .autopilot = ap, .request = @enumFromInt(req), .room = room };
 }
 
 pub const Accept = struct {
     nonce: u32,
     agent: u8,
     tick: u32,
+    /// the room's code ("" on a single-room server)
+    room: [ROOM_CODE_LEN]u8 = @splat(' '),
+    room_len: u8 = 0,
+    private: bool = false,
+    /// results count towards rank (public matches with a signed-in player)
+    ranked: bool = false,
+
+    pub fn roomCode(a: *const Accept) []const u8 {
+        return a.room[0..a.room_len];
+    }
 };
 
 pub fn writeAccept(w: *Writer, a: Accept) void {
@@ -90,10 +141,19 @@ pub fn writeAccept(w: *Writer, a: Accept) void {
     w.u32_(a.nonce);
     w.u8_(a.agent);
     w.u32_(a.tick);
+    w.u8_(a.room_len);
+    w.bytes(a.room[0..a.room_len]);
+    w.u8_(@as(u8, @intFromBool(a.private)) | @as(u8, @intFromBool(a.ranked)) << 1);
 }
 
 pub fn readAccept(r: *Reader) ?Accept {
-    const a: Accept = .{ .nonce = r.u32_(), .agent = r.u8_(), .tick = r.u32_() };
+    var a: Accept = .{ .nonce = r.u32_(), .agent = r.u8_(), .tick = r.u32_() };
+    a.room_len = @min(r.u8_(), ROOM_CODE_LEN);
+    const code = r.bytes(a.room_len);
+    if (code.len == a.room_len) @memcpy(a.room[0..a.room_len], code);
+    const f = r.u8_();
+    a.private = f & 1 != 0;
+    a.ranked = f & 2 != 0;
     return if (r.err) null else a;
 }
 
@@ -241,6 +301,10 @@ pub const AgentState = struct {
     death_t: f32 = 0,
     kills: u32 = 0,
     deaths: u32 = 0,
+    assists: u32 = 0,
+    damage_dealt: u32 = 0,
+    /// headshot share of hits, 0..100
+    hs_pct: u8 = 0,
     credits: u32 = 0,
     name_buf: [16]u8 = @splat(0),
     name_len: u8 = 0,
@@ -417,6 +481,9 @@ pub fn writeSnapshot(w: *Writer, g: *const Game, you: u8, meta: SnapshotMeta) vo
         w.qu8(a.death_t, 12);
         w.u8_(@intCast(@min(a.kills, 255)));
         w.u8_(@intCast(@min(a.deaths, 255)));
+        w.u8_(@intCast(@min(a.assists, 255)));
+        w.u16_(@intCast(@min(a.damage_dealt, 65535)));
+        w.u8_(if (a.hits == 0) 0 else @intCast(a.headshots * 100 / a.hits));
         // only teammates' credits are revealed
         w.u16_(if (a.team == my_team) @intCast(@min(a.credits, 65535)) else 0);
         w.u8_(a.name_len);
@@ -579,6 +646,9 @@ pub fn readSnapshot(r: *Reader, s: *Snapshot) bool {
         a.death_t = r.qu8(12);
         a.kills = r.u8_();
         a.deaths = r.u8_();
+        a.assists = r.u8_();
+        a.damage_dealt = r.u16_();
+        a.hs_pct = r.u8_();
         a.credits = r.u16_();
         a.name_len = @min(r.u8_(), 16);
         const nb = r.bytes(a.name_len);

@@ -91,7 +91,7 @@ pub fn build(b: *std.Build) !void {
             .use_filesystem = true,
             .release_use_closure = false,
             .shell_file_path = b.path("web/shell.html"),
-            .js_libraries = &.{b.path("web/storage.js")},
+            .js_libraries = &.{ b.path("web/storage.js"), b.path("web/net.js") },
             .extra_args = &.{ "-sSTACK_SIZE=8MB", "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=256MB" },
         });
         link.step.dependOn(emsdk_setup);

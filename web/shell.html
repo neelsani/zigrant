@@ -26,7 +26,12 @@
       var Module = {
         canvas: document.getElementById('canvas'),
         // zigrant.html?practice&autopilot -> --practice --autopilot
-        arguments: location.search.slice(1).split('&').filter(Boolean).map(function (a) { return '--' + decodeURIComponent(a); }),
+        // ?practice&server=wss://host/play -> --practice --server wss://host/play
+        arguments: location.search.slice(1).split('&').filter(Boolean).flatMap(function (a) {
+          const eq = a.indexOf('=');
+          if (eq < 0) return ['--' + decodeURIComponent(a)];
+          return ['--' + decodeURIComponent(a.slice(0, eq)), decodeURIComponent(a.slice(eq + 1))];
+        }),
         print: function () { console.log(Array.prototype.join.call(arguments, ' ')); },
         printErr: function () { console.error(Array.prototype.join.call(arguments, ' ')); },
         setStatus: function (text) {

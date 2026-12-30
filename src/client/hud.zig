@@ -35,8 +35,43 @@ pub const View = struct {
     status: []const u8,
 };
 
+/// The title screen's choices.
+pub const MenuItem = enum(u8) {
+    practice,
+    quick,
+    create,
+    join,
+
+    pub fn label(i: MenuItem) []const u8 {
+        return switch (i) {
+            .practice => "PRACTICE",
+            .quick => "QUICK PLAY",
+            .create => "CREATE ROOM",
+            .join => "JOIN ROOM",
+        };
+    }
+
+    pub fn hint(i: MenuItem) []const u8 {
+        return switch (i) {
+            .practice => "you and bots, offline",
+            .quick => "online: any open match",
+            .create => "online: a private room, share its code",
+            .join => "online: type a friend's room code",
+        };
+    }
+};
+
 pub const UiState = struct {
     started: bool = false,
+    /// title menu: highlighted item, and the room code being typed
+    menu_sel: MenuItem = .practice,
+    entering_code: bool = false,
+    code_buf: [5]u8 = @splat(' '),
+    code_len: u8 = 0,
+    /// the room you're in, for the scoreboard and pause menu ("" offline)
+    room_buf: [5]u8 = @splat(' '),
+    room_len: u8 = 0,
+    room_private: bool = false,
     paused: bool = false,
     buy_open: bool = false,
     scoreboard: bool = false,
@@ -205,6 +240,11 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     if (view_agent.alive) drawCrosshair(view_agent, ui);
     drawTopBar(g, view);
     drawMinimap(g, view);
+    if (ui.room_len > 0) {
+        // the room's code under the minimap, to share
+        const ry = 12 * S + mapmod.H * 5 * S + 16 * S;
+        text(12 * S, ry, GREY, "ROOM {s}{s}", .{ ui.room_buf[0..ui.room_len], if (ui.room_private) "  (PRIVATE)" else "" });
+    }
     drawFeed(g, view);
     if (view_agent.alive) drawVitals(g, view_agent);
     if (ui.banner_t > 0) {
@@ -249,10 +289,11 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     if (ui.paused) {
         rect(0, 0, W, H, .{ 0, 0, 0, 0.55 });
         textCentered(W * 0.5, H * 0.42, WHITE, "PAUSED", .{});
+        if (ui.room_len > 0) textCentered(W * 0.5, H * 0.42 - 40 * S, GOLD, "ROOM CODE  {s}   -   FRIENDS USE JOIN ROOM WITH IT", .{ui.room_buf[0..ui.room_len]});
         textCentered(W * 0.5, H * 0.42 + 30 * S, WHITE, "SENSITIVITY {d:.3}   (- / =,  SHIFT x10)", .{ui.sensitivity});
         textCentered(W * 0.5, H * 0.42 + 56 * S, WHITE, "SCOPED MULTIPLIER {d:.3}   (, / .)", .{ui.scoped_mult});
         textCentered(W * 0.5, H * 0.42 + 82 * S, GREY, "0.07 DEG PER COUNT   -   103 DEG HORIZONTAL FOV", .{});
-        textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO QUIT", .{});
+        textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO LEAVE", .{});
         keyHint(W * 0.5 - 130 * S, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
         keyHint(W * 0.5 + 110 * S, H * 0.42 + 150 * S, "X", "CROSSHAIR: {s}", .{crosshairs[@min(ui.crosshair, crosshairs.len - 1)].name});
         keyHint(W * 0.5, H * 0.42 + 184 * S, "O", "ENEMY HIGHLIGHT: {s}", .{highlights[@min(ui.highlight, highlights.len - 1)].name});
@@ -274,7 +315,7 @@ fn inSmoke(g: *const game.Game, eye: m.Vec3) bool {
 
 fn drawTitle(ui: *UiState, status: []const u8) void {
     // translucent side panel over the live 3D backdrop
-    const pw = W * 0.34;
+    const pw = @max(W * 0.34, 56 * S + 720 * S);
     const dark = [4]f32{ 0.03, 0.04, 0.06, 0.86 };
     rectH(0, 0, pw, H, dark, .{ 0.03, 0.04, 0.06, 0.62 });
     rectH(pw, 0, W * 0.16, H, .{ 0.03, 0.04, 0.06, 0.62 }, .{ 0.03, 0.04, 0.06, 0 });
@@ -307,13 +348,37 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     const bots_y = top + n * 22 * S + 10 * S;
     text(x, bots_y, GOLD, "Bots: < {s} >  (left/right)", .{@tagName(ui.difficulty)});
     const play_y = bots_y + 46 * S;
-    if (status.len > 0) {
-        text(x, play_y, GOLD, "{s}", .{status});
-    } else {
-        rect(x - 8 * S, play_y - 10 * S, 300 * S, 36 * S, .{ 0.95, 0.38, 0.32, 0.92 });
-        vf.draw(x + 8 * S, play_y - 1 * S, .{ .size = 16 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, "CLICK TO PLAY");
+    // the menu sits to the right of the controls list
+    const mx = @max(pw - 330 * S, x + 380 * S);
+    const my = top;
+    for (std.enums.values(MenuItem), 0..) |item, i| {
+        const y = my + @as(f32, @floatFromInt(i)) * 58 * S;
+        const sel = ui.menu_sel == item;
+        title_rects[i] = .{ mx - 8 * S, y - 10 * S, 300 * S, 46 * S };
+        rect(mx - 8 * S, y - 10 * S, 300 * S, 46 * S, if (sel) .{ 0.95, 0.38, 0.32, 0.92 } else .{ 1, 1, 1, 0.07 });
+        vf.draw(mx + 8 * S, y - 3 * S, .{ .size = 15 * S, .weight = 0.9, .tracking = 0.5, .shadow = 0 }, item.label());
+        text(mx + 8 * S, y + 18 * S, if (sel) .{ 255, 236, 230 } else GREY, "{s}", .{item.hint()});
     }
+    if (ui.entering_code) {
+        const y = my + 4 * 58 * S + 4 * S;
+        rect(mx - 8 * S, y - 10 * S, 300 * S, 40 * S, .{ 0, 0, 0, 0.55 });
+        var shown: [5]u8 = @splat('_');
+        @memcpy(shown[0..ui.code_len], ui.code_buf[0..ui.code_len]);
+        vf.draw(mx + 8 * S, y - 2 * S, .{ .size = 18 * S, .weight = 0.9, .tracking = 1.2, .shadow = 0 }, &shown);
+        text(mx + 140 * S, y + 4 * S, GREY, "enter to join, esc", .{});
+    }
+    if (status.len > 0) text(x, play_y, GOLD, "{s}", .{status});
     keyHint(x + 90 * S, play_y + 44 * S, "V", "COLLECTION", .{});
+}
+
+var title_rects: [4][4]f32 = @splat(.{ 0, 0, 0, 0 });
+
+/// The title menu item under the cursor.
+pub fn titleHit(x: f32, y: f32) ?MenuItem {
+    for (title_rects, 0..) |r, i| {
+        if (x >= r[0] and x < r[0] + r[2] and y >= r[1] and y < r[1] + r[3]) return @enumFromInt(i);
+    }
+    return null;
 }
 
 /// Crosshair profiles (pause menu: X cycles). Sizes are in UI pixels and

@@ -26,7 +26,8 @@ const proto = shared.net.protocol;
 const render = @import("render.zig");
 const hud = @import("hud.zig");
 const audio = @import("audio.zig");
-const NetClient = @import("net_client.zig").NetClient;
+const NetClientMod = @import("net_client.zig");
+const NetClient = NetClientMod.NetClient;
 
 const Vec3 = m.Vec3;
 
@@ -38,10 +39,26 @@ const YAW_DEG_PER_COUNT: f32 = 0.07;
 
 const Mode = enum { title, practice, remote };
 
+/// The public lobby (play.zigrant.neels.dev, the homelab's edge port).
+/// --server / ?server= / ZIGRANT_SERVER override it.
+const DEFAULT_SERVER = "wss://play.zigrant.neels.dev:60719/play";
+
+/// What a session connects to.
+const Session = union(enum) {
+    /// a server of your own, in-process (practice vs bots)
+    practice,
+    /// a UDP server by address (--connect)
+    direct: udp.Address,
+    /// the online lobby
+    online: NetClientMod.RoomChoice,
+};
+
 const state = struct {
     var io: std.Io = undefined;
     var mode: Mode = .title;
     var connect_addr: ?udp.Address = null;
+    var server_url_buf: [256]u8 = undefined;
+    var server_url: []const u8 = DEFAULT_SERVER;
     var name_buf: [16]u8 = undefined;
     var name_len: usize = 0;
     var autopilot = false;
@@ -133,30 +150,40 @@ pub fn equipSkin(w: wpn.WeaponId, skin: u8) void {
     saveSettings();
 }
 
-fn startSession() void {
+fn startSession(kind: Session) void {
     stopSession();
     state.equip_pending = @splat(true);
     state.round_kills = 0;
-    const addr: udp.Address = blk: {
-        if (state.connect_addr) |a| {
+    const target: NetClientMod.Target = switch (kind) {
+        .direct => |a| blk: {
             state.mode = .remote;
-            break :blk a;
-        }
-        state.mode = .practice;
-        state.local.start(.{
-            .port = 0,
-            .difficulty = state.ui.difficulty,
-            .practice = true,
-            .rich = state.demo,
-            .seed = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(state.io))))),
-        }) catch |e| {
-            setStatus("Failed to start local server: {s}", .{@errorName(e)});
-            return;
-        };
-        state.local_running = true;
-        break :blk udp.loopback(state.local.server.port());
+            break :blk .{ .udp = a };
+        },
+        .online => blk: {
+            state.mode = .remote;
+            break :blk .{ .ws = state.server_url };
+        },
+        .practice => blk: {
+            state.mode = .practice;
+            state.local.start(.{
+                .port = 0,
+                .difficulty = state.ui.difficulty,
+                .practice = true,
+                .rich = state.demo,
+                .seed = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(state.io))))),
+            }) catch |e| {
+                setStatus("Failed to start local server: {s}", .{@errorName(e)});
+                return;
+            };
+            state.local_running = true;
+            break :blk .{ .udp = udp.loopback(state.local.server.port()) };
+        },
     };
-    state.net.init(state.io, addr, state.name_buf[0..state.name_len], state.autopilot) catch |e| {
+    const room: NetClientMod.RoomChoice = switch (kind) {
+        .online => |r| r,
+        else => .{},
+    };
+    state.net.initRoom(state.io, target, state.name_buf[0..state.name_len], state.autopilot, room) catch |e| {
         setStatus("Network error: {s}", .{@errorName(e)});
         return;
     };
@@ -167,6 +194,66 @@ fn startSession() void {
     state.r.num_tracers = 0;
     state.r.num_sparks = 0;
     state.r.num_bursts = 0;
+}
+
+fn setServerUrl(url: []const u8) void {
+    const n = @min(url.len, state.server_url_buf.len);
+    @memcpy(state.server_url_buf[0..n], url[0..n]);
+    state.server_url = state.server_url_buf[0..n];
+}
+
+/// Start what a title menu item stands for.
+fn activateMenu(item: hud.MenuItem) void {
+    const ui = &state.ui;
+    switch (item) {
+        .practice => beginSession(.practice),
+        .quick => beginSession(.{ .online = .{ .request = .quick } }),
+        .create => beginSession(.{ .online = .{ .request = .create } }),
+        .join => {
+            if (!ui.entering_code) {
+                ui.entering_code = true;
+                ui.code_len = 0;
+            } else if (ui.code_len == proto.ROOM_CODE_LEN) {
+                beginSession(.{ .online = .{ .request = .join, .code = ui.code_buf[0..ui.code_len] } });
+            }
+        },
+    }
+}
+
+fn beginSession(kind: Session) void {
+    state.ui.started = true;
+    state.ui.entering_code = false;
+    state.status_len = 0;
+    startSession(kind);
+    if (!state.autopilot) sapp.lockMouse(true);
+}
+
+fn backToTitle() void {
+    stopSession();
+    state.ui.started = false;
+    state.ui.paused = false;
+    state.ui.buy_open = false;
+    state.ui.room_len = 0;
+    state.mode = .title;
+    sapp.lockMouse(false);
+}
+
+/// Title menu keys: arrows to choose, enter to start, typing a room code.
+fn titleKey(k: sapp.Keycode) void {
+    const ui = &state.ui;
+    if (ui.entering_code) switch (k) {
+        .BACKSPACE => if (ui.code_len > 0) {
+            ui.code_len -= 1;
+        },
+        .ESCAPE => ui.entering_code = false,
+        .ENTER, .KP_ENTER => activateMenu(.join),
+        else => {},
+    } else switch (k) {
+        .UP, .W => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + 3) % 4),
+        .DOWN, .S => ui.menu_sel = @enumFromInt((@intFromEnum(ui.menu_sel) + 1) % 4),
+        .ENTER, .KP_ENTER, .SPACE => activateMenu(ui.menu_sel),
+        else => {},
+    }
 }
 
 fn stopSession() void {
@@ -218,9 +305,21 @@ export fn init() void {
         .clear_value = .{ .r = 0.62, .g = 0.7, .b = 0.8, .a = 1 },
     };
 
+    if (getenv("ZIGRANT_ONLINE")) |v| {
+        // quick | create | a room code: straight into an online match
+        const s = std.mem.span(v);
+        const choice: NetClientMod.RoomChoice = if (std.mem.eql(u8, s, "quick"))
+            .{ .request = .quick }
+        else if (std.mem.eql(u8, s, "create"))
+            .{ .request = .create }
+        else
+            .{ .request = .join, .code = s };
+        beginSession(.{ .online = choice });
+        return;
+    }
     if (state.autostart or state.connect_addr != null) {
         state.ui.started = true;
-        startSession();
+        startSession(if (state.connect_addr) |a| .{ .direct = a } else .practice);
         if (!state.autopilot) sapp.lockMouse(true);
     }
 }
@@ -667,7 +766,11 @@ export fn frame() void {
             changed = true;
         }
         if (changed) saveSettings();
-        if (keyPressed(.Q)) sapp.requestQuit();
+        if (keyPressed(.Q)) {
+            // leave the match for the title menu
+            backToTitle();
+            return;
+        }
     }
 
     var eye: Vec3 = .zero;
@@ -683,9 +786,15 @@ export fn frame() void {
             .connecting => {},
             .connected => if (net.have_snapshot) {
                 state.status_len = 0;
+                ui.room_buf = net.accepted.room;
+                ui.room_len = net.accepted.room_len;
+                ui.room_private = net.accepted.private;
             },
-            .rejected => setStatus("Server is full", .{}),
-            .timed_out => setStatus("Connection lost - click to retry", .{}),
+            .rejected => setStatus("{s} - click to go back", .{net.reject_reason.text()}),
+            .timed_out => if (net.linkError()) |why|
+                setStatus("Can't reach the server ({s}) - click to go back", .{why})
+            else
+                setStatus("Connection lost - click to go back", .{}),
         }
         const g = &net.world;
         const me = &g.agents[net.agent];
@@ -862,6 +971,7 @@ export fn event(ev: [*c]const sapp.Event) void {
                 if (!e.key_repeat) state.pressed[k] = true;
                 state.keys[k] = true;
             }
+            if (!ui.started and !ui.collection_open) titleKey(e.key_code);
             if (e.key_code == .ESCAPE and ui.started) {
                 if (ui.buy_open) {
                     ui.buy_open = false;
@@ -869,6 +979,14 @@ export fn event(ev: [*c]const sapp.Event) void {
                     ui.paused = true;
                     sapp.lockMouse(false);
                 }
+            }
+        },
+        .CHAR => if (!ui.started and ui.entering_code) {
+            // room codes: letters and digits from the code alphabet
+            const ch = std.ascii.toUpper(@as(u8, @truncate(e.char_code)));
+            if (e.char_code < 128 and std.mem.indexOfScalar(u8, proto.ROOM_ALPHABET, ch) != null and ui.code_len < ui.code_buf.len) {
+                ui.code_buf[ui.code_len] = ch;
+                ui.code_len += 1;
             }
         },
         .KEY_UP => {
@@ -886,10 +1004,16 @@ export fn event(ev: [*c]const sapp.Event) void {
                 };
                 return;
             }
-            if (!ui.started or (state.net_active and (state.net.state == .timed_out or state.net.state == .rejected))) {
-                ui.started = true;
-                startSession();
-                sapp.lockMouse(true);
+            if (!ui.started) {
+                if (hud.titleHit(e.mouse_x, e.mouse_y)) |item| {
+                    ui.menu_sel = item;
+                    activateMenu(item);
+                }
+                return;
+            }
+            if (state.net_active and (state.net.state == .timed_out or state.net.state == .rejected)) {
+                // back to the title, with what went wrong still showing
+                backToTitle();
                 return;
             }
             if (ui.paused) {
@@ -964,6 +1088,9 @@ pub fn main(init_: std.process.Init) !void {
                 std.debug.print("invalid address '{s}'\n", .{args[i]});
                 return error.InvalidArgument;
             };
+        } else if (std.mem.eql(u8, a, "--server") and i + 1 < args.len) {
+            i += 1;
+            setServerUrl(args[i]);
         } else if (std.mem.eql(u8, a, "--name") and i + 1 < args.len) {
             i += 1;
             state.name_len = @min(args[i].len, state.name_buf.len);
@@ -985,6 +1112,7 @@ pub fn main(init_: std.process.Init) !void {
             return;
         }
     }
+    if (getenv("ZIGRANT_SERVER")) |v| setServerUrl(std.mem.span(v));
     if (getenv("ZIGRANT_AUTOSTART") != null) state.autostart = true;
     if (getenv("ZIGRANT_AUTOPILOT") != null) state.autopilot = true;
     if (getenv("ZIGRANT_DEMO")) |v| {

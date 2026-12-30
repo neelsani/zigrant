@@ -8,6 +8,7 @@ const m = shared.math;
 const udp = shared.net.udp;
 const proto = shared.net.protocol;
 const wire = shared.net.wire;
+const WsClient = @import("ws_client.zig").WsClient;
 
 const Cmd = game.Cmd;
 const Vec3 = m.Vec3;
@@ -19,6 +20,61 @@ const INTERP_TICKS: f32 = 5;
 const EVENT_QUEUE = 512;
 
 pub const State = enum { connecting, connected, rejected, timed_out };
+
+/// Where to connect: a UDP server (LAN, a dedicated server, local
+/// practice) or a lobby over a WebSocket URL (online play).
+pub const Target = union(enum) {
+    udp: udp.Address,
+    ws: []const u8,
+};
+
+/// Which room to ask a lobby server for.
+pub const RoomChoice = struct {
+    request: proto.RoomRequest = .quick,
+    code: []const u8 = "",
+};
+
+/// The connection under the client: a UDP socket, or a WebSocket.
+const Link = union(enum) {
+    udp: struct { sock: udp.Socket, server: udp.Address },
+    ws: *WsClient,
+
+    fn send(l: *Link, data: []const u8) void {
+        switch (l.*) {
+            .udp => |*u| u.sock.send(&u.server, data),
+            .ws => |w| w.send(data),
+        }
+    }
+
+    /// The next packet from the server (text messages go to `on_text`).
+    fn poll(l: *Link, buf: []u8, nc: *NetClient) ?[]u8 {
+        switch (l.*) {
+            .udp => |*u| {
+                while (u.sock.poll(buf)) |pkt| {
+                    if (pkt.from.eql(&u.server)) return pkt.data;
+                }
+                return null;
+            },
+            .ws => |w| {
+                while (w.poll(buf)) |msg| switch (msg.kind) {
+                    .packet => return msg.data,
+                    .text => nc.onText(msg.data),
+                };
+                return null;
+            },
+        }
+    }
+
+    fn close(l: *Link) void {
+        switch (l.*) {
+            .udp => |*u| u.sock.close(),
+            .ws => |w| {
+                w.close();
+                shared.heap.destroy(w);
+            },
+        }
+    }
+};
 
 const InterpFrame = struct {
     tick: u32 = 0,
@@ -32,9 +88,18 @@ const InterpFrame = struct {
 
 pub const NetClient = struct {
     io: std.Io,
-    sock: udp.Socket,
-    server: udp.Address,
+    link: Link,
     state: State = .connecting,
+    room: RoomChoice = .{},
+    room_code_buf: [proto.ROOM_CODE_LEN]u8 = undefined,
+    /// what the server said when it seated us
+    accepted: proto.Accept = .{ .nonce = 0, .agent = 0, .tick = 0 },
+    reject_reason: proto.RejectReason = .full,
+    /// text from the server (sign-in answers, profile): the newest one,
+    /// for the game to read with `takeText`
+    text_buf: [4096]u8 = undefined,
+    text_len: usize = 0,
+    text_new: bool = false,
     nonce: u32,
     name_buf: [16]u8 = undefined,
     name_len: usize = 0,
@@ -78,27 +143,85 @@ pub const NetClient = struct {
     send_buf: [proto.MAX_PACKET]u8 = undefined,
     snap: proto.Snapshot = .{},
 
-    pub fn init(c: *NetClient, io: std.Io, server: udp.Address, name: []const u8, autopilot: bool) !void {
+    pub fn init(c: *NetClient, io: std.Io, target: Target, name: []const u8, autopilot: bool) !void {
+        return c.initRoom(io, target, name, autopilot, .{});
+    }
+
+    pub fn initRoom(c: *NetClient, io: std.Io, target: Target, name: []const u8, autopilot: bool, room: RoomChoice) !void {
+        const link: Link = switch (target) {
+            .udp => |server| .{ .udp = .{
+                .sock = try udp.Socket.open(io, if (isLoopback(server)) udp.loopback(0) else udp.any(0)),
+                .server = server,
+            } },
+            .ws => |url| blk: {
+                const w = try shared.heap.create(WsClient);
+                errdefer shared.heap.destroy(w);
+                try w.start(io, url);
+                break :blk .{ .ws = w };
+            },
+        };
         c.* = .{
             .io = io,
-            .sock = try udp.Socket.open(io, if (isLoopback(server)) udp.loopback(0) else udp.any(0)),
-            .server = server,
+            .link = link,
             .nonce = @truncate(@as(u128, @bitCast(@as(i128, udp.nowNs(io)))) *% 2654435761),
             .world = game.Game.init(0, .normal),
             .autopilot = autopilot,
         };
         c.name_len = @min(name.len, c.name_buf.len);
         @memcpy(c.name_buf[0..c.name_len], name[0..c.name_len]);
+        const cl = @min(room.code.len, c.room_code_buf.len);
+        @memcpy(c.room_code_buf[0..cl], room.code[0..cl]);
+        c.room = .{ .request = room.request, .code = c.room_code_buf[0..cl] };
         c.connect_start_ns = udp.nowNs(io);
+    }
+
+    /// The WebSocket connection failed or closed (null on UDP).
+    pub fn linkError(c: *NetClient) ?[]const u8 {
+        switch (c.link) {
+            .udp => return null,
+            .ws => |w| return switch (w.state()) {
+                .failed => if (w.errorText().len > 0) w.errorText() else "connection failed",
+                .closed => "connection closed",
+                else => null,
+            },
+        }
+    }
+
+    /// Send a text message (sign-in) over the WebSocket; no-op on UDP.
+    pub fn sendText(c: *NetClient, data: []const u8) void {
+        switch (c.link) {
+            .udp => {},
+            .ws => |w| w.sendText(data),
+        }
+    }
+
+    pub fn linkOpen(c: *NetClient) bool {
+        return switch (c.link) {
+            .udp => true,
+            .ws => |w| w.state() == .open,
+        };
+    }
+
+    fn onText(c: *NetClient, data: []const u8) void {
+        c.text_len = @min(data.len, c.text_buf.len);
+        @memcpy(c.text_buf[0..c.text_len], data[0..c.text_len]);
+        c.text_new = true;
+    }
+
+    /// The newest text message from the server, once.
+    pub fn takeText(c: *NetClient) ?[]const u8 {
+        if (!c.text_new) return null;
+        c.text_new = false;
+        return c.text_buf[0..c.text_len];
     }
 
     pub fn deinit(c: *NetClient) void {
         if (c.state == .connected) {
             var w = wire.Writer.init(&c.send_buf);
             proto.writeHeader(&w, .disconnect);
-            for (0..3) |_| c.sock.send(&c.server, w.written());
+            for (0..3) |_| c.link.send(w.written());
         }
-        c.sock.close();
+        c.link.close();
     }
 
     fn isLoopback(a: udp.Address) bool {
@@ -114,19 +237,26 @@ pub const NetClient = struct {
     /// Receive packets and handle connection timers. Call once per frame.
     pub fn pump(c: *NetClient) void {
         const now = udp.nowNs(c.io);
-        while (c.sock.poll(&c.recv_buf)) |pkt| {
-            if (!pkt.from.eql(&c.server)) continue;
-            c.handlePacket(pkt.data, now);
+        while (c.link.poll(&c.recv_buf, c)) |data| c.handlePacket(data, now);
+        if (c.linkError() != null and c.state != .rejected) {
+            c.state = .timed_out;
+            return;
         }
         switch (c.state) {
             .connecting => {
                 if (now - c.connect_start_ns > proto.TIMEOUT_NS * 2) {
                     c.state = .timed_out;
-                } else if (now >= c.connect_resend_ns) {
+                } else if (now >= c.connect_resend_ns and c.linkOpen()) {
                     c.connect_resend_ns = now + 250 * std.time.ns_per_ms;
                     var w = wire.Writer.init(&c.send_buf);
-                    proto.writeConnect(&w, .{ .nonce = c.nonce, .name = c.name_buf[0..c.name_len], .autopilot = c.autopilot });
-                    c.sock.send(&c.server, w.written());
+                    proto.writeConnect(&w, .{
+                        .nonce = c.nonce,
+                        .name = c.name_buf[0..c.name_len],
+                        .autopilot = c.autopilot,
+                        .request = c.room.request,
+                        .room = c.room.code,
+                    });
+                    c.link.send(w.written());
                 }
             },
             .connected => if (now - c.last_recv_ns > proto.TIMEOUT_NS) {
@@ -181,7 +311,7 @@ pub const NetClient = struct {
         for (0..n) |i| batch[i] = c.cmds[(c.next_seq - @as(u32, @intCast(n)) + @as(u32, @intCast(i))) % CMD_RING];
         var w = wire.Writer.init(&c.send_buf);
         proto.writeInput(&w, clientTime(c.io), c.latest_tick, c.last_event_id, batch[0..n]);
-        c.sock.send(&c.server, w.written());
+        c.link.send(w.written());
 
         c.pred_prev_pos = c.pred.pos;
         if (c.autopilot or !c.pred.alive) return .{};
@@ -233,6 +363,7 @@ pub const NetClient = struct {
             const death_t = me.death_t;
             const kills = me.kills;
             const deaths = me.deaths;
+            const stats = .{ me.assists, me.damage_dealt, me.hits, me.headshots };
             const name_buf = me.name_buf;
             const name_len = me.name_len;
             const team = me.team;
@@ -243,6 +374,7 @@ pub const NetClient = struct {
             me.death_t = death_t;
             me.kills = kills;
             me.deaths = deaths;
+            me.assists, me.damage_dealt, me.hits, me.headshots = stats;
             me.name_buf = name_buf;
             me.name_len = name_len;
             me.team = team;
@@ -282,12 +414,18 @@ pub const NetClient = struct {
                 if (acc.nonce != c.nonce) return;
                 if (c.state == .connecting) {
                     c.state = .connected;
+                    c.accepted = acc;
                     c.agent = acc.agent;
                     c.last_recv_ns = now;
                     c.server_tick_est = @floatFromInt(acc.tick);
                 }
             },
-            .reject => c.state = .rejected,
+            .reject => {
+                if (c.state != .connecting) return;
+                const why = r.u8_();
+                c.reject_reason = if (why <= @intFromEnum(proto.RejectReason.busy)) @enumFromInt(why) else .full;
+                c.state = .rejected;
+            },
             .snapshot => {
                 if (c.state != .connected) return;
                 if (!proto.readSnapshot(&r, &c.snap)) return;
@@ -347,6 +485,11 @@ pub const NetClient = struct {
             a.death_t = as.death_t;
             a.kills = as.kills;
             a.deaths = as.deaths;
+            a.assists = as.assists;
+            a.damage_dealt = as.damage_dealt;
+            // only the share is sent: as hits out of 100
+            a.hits = 100;
+            a.headshots = as.hs_pct;
             a.credits = as.credits;
             a.reload_t = if (as.reloading) 1 else 0;
             a.name_buf = as.name_buf;
