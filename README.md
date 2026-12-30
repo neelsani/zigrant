@@ -24,8 +24,9 @@ There's no engine underneath. The game is about 15k lines of Zig on top of
 [sokol](https://github.com/floooh/sokol) for the window, input, GPU and audio.
 The server is authoritative and runs at 128 ticks per second, the client
 predicts your movement, and shots are checked against where enemies were on
-*your* screen. You can play against bots on your own machine or host a server
-for friends on your network.
+*your* screen. You can play against bots on your own machine, play online
+(the browser and the desktop game share the same matches), or host a server
+yourself.
 
 The map, guns, sounds, HUD and font are all made for this project. The
 character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
@@ -33,9 +34,10 @@ character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
 ## Playing
 
 The quickest way to try it is in the browser: **<https://zigrant.neels.dev>**.
-That's practice against bots, with the server running inside the page, so
-it doesn't need an account or a connection to anything. It wants a desktop
-browser with WebGL2, a mouse and a keyboard; Esc releases the mouse.
+Practice runs inside the page against bots, with no account or connection
+needed; Quick Play, Create Room and Join Room on the title screen go online.
+It wants a desktop browser with WebGL2, a mouse and a keyboard; Esc releases
+the mouse.
 
 For the full game, grab the binary for your system from the
 [latest release](https://git.neels.dev/neelsani/zigrant/releases/tag/latest):
@@ -45,9 +47,10 @@ want `xattr -d com.apple.quarantine` on it, since it isn't notarized. Or
 [build it](#building) yourself.
 
 ```sh
-./zigrant                        # title screen; click to play against bots
+./zigrant                        # title screen: practice, or online
 ./zigrant --practice             # straight into practice
-./zigrant-server --port 27015    # host a match (bots fill the empty slots)
+./zigrant --online quick         # straight into an online match (or create, or a room code)
+./zigrant-server --port 27015    # host a match on your network (bots fill the empty slots)
 ./zigrant --connect 192.168.1.20:27015 --name you
 ```
 
@@ -68,6 +71,38 @@ press Enter to reset the round whenever you like.
 | Y | inspect your gun |
 | Tab | scoreboard |
 | Esc | pause: sensitivity (`-` / `=`, Shift for big steps), X for crosshair, O for enemy highlight colour, V for skins |
+
+### Online
+
+Online matches are on `play.zigrant.neels.dev`, and the browser and desktop
+versions play together. **Quick Play** drops you into the fullest public
+match with room for you. **Create Room** starts a private one and shows its
+five-letter code (on the minimap and in the pause menu); friends type it
+under **Join Room**. Bots fill whatever slots people don't. Q in the pause
+menu leaves.
+
+Sign in (N on the title screen) with an id.neels.dev account to keep a
+record. The browser goes through the usual login page; the desktop game opens
+your browser and shows a code to confirm. Signed in, every finished match
+gives XP, and public matches move your rank, from FLINT through COPPER,
+COBALT, QUARTZ, OBSIDIAN and AURORA to ZENITH. Levels unlock skin tiers for
+online play (practice has them all). P shows your profile and last 20
+matches; L signs out. Without an account you can still play online, you just
+don't earn anything.
+
+The scoreboard (Tab) shows kills, deaths, assists, damage per round and
+headshot percentage, and the end of a match sums up yours.
+
+To run your own lobby, which takes WebSocket clients at `/play`:
+
+```sh
+./zigrant-server --lobby --ws 0.0.0.0:8080 --data ./players   # --no-udp for WebSockets only
+./zigrant --server ws://your-host:8080/play                    # or ?server= on the web build
+```
+
+`--data` turns on accounts (checked against id.neels.dev). Put a TLS proxy in
+front for `wss://`; the flake has a NixOS module for it
+(`nixosModules.server`).
 
 ### Aim that carries over
 
@@ -127,6 +162,7 @@ With Nix you can also build packages that run the tests as part of the build:
 nix build               # this machine (macOS or Linux)
 nix build .#windows     # zigrant.exe and zigrant-server.exe, cross-compiled
 nix build .#portable    # Linux binaries that run outside Nix (glibc 2.36+)
+nix build .#server      # just zigrant-server (zig build -Dserver-only)
 ```
 
 For the browser:
@@ -146,6 +182,8 @@ Linux and WebGL2 in the browser. One set of GLSL shaders is compiled for all
 of them at build time. In the browser there are no UDP sockets or threads, so
 the client and the practice server run in the same page and pass packets
 through in-memory queues (`src/shared/net/udp.zig`); the game code is the same.
+Online, the browser and the desktop game both send the same packets over a
+WebSocket (`src/client/ws_client.zig`, `src/server/ws.zig`).
 
 CI runs on every push (`.forgejo/workflows/ci.yaml`). When `main` changes it
 replaces the `latest` release and deploys the browser build to
@@ -204,9 +242,9 @@ yet:
 - There's one map, and one ability kit everyone shares.
 - The server sends every player's position to every client (no fog of war),
   and snapshots aren't delta-compressed.
-- There's no lobby or server browser; you connect by address. The browser
-  version is practice only, since online play there needs a WebSocket or
-  WebTransport server.
+- Online play goes over WebSockets (TCP), so a lost packet holds up the ones
+  behind it; there's no UDP path to the hosted lobby yet. There's also no
+  server browser beyond Quick Play and room codes.
 - The Windows build cross-compiles in CI but hasn't had much play time on real
   Windows machines.
 - Some movement and recoil numbers are fitted by hand rather than measured.
