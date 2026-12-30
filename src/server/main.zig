@@ -1,7 +1,10 @@
 //! zigrant-server: headless dedicated server.
 //!
 //!   zigrant-server [--port 27015] [--difficulty easy|normal|hard] [--local]
-//!                  [--lobby [--rooms N] [--ws ADDR:PORT] [--no-udp]]
+//!                  [--lobby [--rooms N] [--ws ADDR:PORT] [--no-udp] [--data DIR]]
+//!
+//! --data: sign-in with id.neels.dev and player records (rank, XP, match
+//! history) kept in DIR.
 //!
 //! Plain: one match that every client joins, over UDP. --lobby: many
 //! matches made on demand (quick play, private rooms with codes); --ws
@@ -43,12 +46,15 @@ pub fn main(init: std.process.Init) !void {
                 log.err("bad --ws address '{s}' (want IP:PORT)", .{args[i]});
                 return error.InvalidArgument;
             };
+        } else if (std.mem.eql(u8, a, "--data") and i + 1 < args.len) {
+            i += 1;
+            opts.data_dir = args[i];
         } else if (std.mem.eql(u8, a, "--no-udp")) {
             opts.no_udp = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
             std.debug.print(
                 \\usage: zigrant-server [--port N] [--difficulty easy|normal|hard] [--local]
-                \\                      [--lobby [--rooms N] [--ws IP:PORT] [--no-udp]]
+                \\                      [--lobby [--rooms N] [--ws IP:PORT] [--no-udp] [--data DIR]]
                 \\
             , .{});
             return;
@@ -65,6 +71,7 @@ pub fn main(init: std.process.Init) !void {
     if (srv.port() != 0) log.info("listening on UDP port {d} ({d} Hz tick, difficulty {s})", .{ srv.port(), shared.game.TICK_RATE, @tagName(opts.difficulty) });
     if (srv.wsPort() != 0) log.info("WebSocket clients on TCP port {d} (/play)", .{srv.wsPort()});
     if (opts.lobby) log.info("lobby: up to {d} rooms", .{opts.max_rooms});
+    if (opts.data_dir) |d| log.info("player records in {s}", .{d});
 
     var stop: std.atomic.Value(bool) = .init(false);
     srv.run(&stop);

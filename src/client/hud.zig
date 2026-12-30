@@ -11,6 +11,7 @@ const mapmod = shared.map;
 const game = shared.game;
 const wpn = shared.weapons;
 const skins = shared.skins;
+const progress = shared.progress;
 
 pub const FeedEntry = struct {
     killer: u8,
@@ -33,6 +34,66 @@ pub const View = struct {
     loadout: [wpn.COUNT]u8 = @splat(0),
     frame_ms: f32 = 0,
     status: []const u8,
+};
+
+/// One finished match, as the server reports it.
+pub const MatchLine = struct {
+    time: i64 = 0,
+    won: bool = false,
+    rounds_us: u8 = 0,
+    rounds_them: u8 = 0,
+    kills: u32 = 0,
+    deaths: u32 = 0,
+    assists: u32 = 0,
+    damage: u32 = 0,
+    hs_pct: u8 = 0,
+    ranked: bool = false,
+    mmr_delta: i32 = 0,
+    xp: u32 = 0,
+};
+
+/// Your record on the online server (signed in).
+pub const Profile = struct {
+    valid: bool = false,
+    name_buf: [32]u8 = undefined,
+    name_len: usize = 0,
+    level: u32 = 1,
+    xp_into: u32 = 0,
+    xp_need: u32 = 600,
+    mmr: i32 = progress.START_MMR,
+    matches: u32 = 0,
+    wins: u32 = 0,
+    kills: u64 = 0,
+    deaths: u64 = 0,
+    assists: u64 = 0,
+    damage: u64 = 0,
+    history: [20]MatchLine = undefined,
+    n_history: usize = 0,
+
+    pub fn name(p: *const Profile) []const u8 {
+        return p.name_buf[0..p.name_len];
+    }
+};
+
+/// What the match that just ended was worth (online, signed in).
+pub const MatchResult = struct {
+    valid: bool = false,
+    won: bool = false,
+    xp: u32 = 0,
+    mmr_delta: i32 = 0,
+    ranked: bool = false,
+    level_up: bool = false,
+};
+
+/// The title's sign-in line.
+pub const AuthLine = struct {
+    signed_in: bool = false,
+    name: []const u8 = "",
+    /// device sign-in in progress: the code to enter, and where
+    code: []const u8 = "",
+    url: []const u8 = "",
+    working: bool = false,
+    err: []const u8 = "",
 };
 
 /// The title screen's choices.
@@ -72,6 +133,10 @@ pub const UiState = struct {
     room_buf: [5]u8 = @splat(' '),
     room_len: u8 = 0,
     room_private: bool = false,
+    profile: Profile = .{},
+    result: MatchResult = .{},
+    profile_open: bool = false,
+    auth: AuthLine = .{},
     paused: bool = false,
     buy_open: bool = false,
     scoreboard: bool = false,
@@ -209,6 +274,11 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         sgl.end();
         return;
     }
+    if (!ui.started and ui.profile_open) {
+        drawProfile(ui);
+        sgl.end();
+        return;
+    }
     if (!ui.started or view.status.len > 0) {
         drawTitle(ui, view.status);
         sgl.end();
@@ -284,7 +354,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
     }
 
     if (ui.buy_open and g.phase == .buy) drawBuyMenu(g, p, ui);
-    if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g, view);
+    if (ui.scoreboard or g.phase == .match_end) drawScoreboard(g, view, ui);
 
     if (ui.paused) {
         rect(0, 0, W, H, .{ 0, 0, 0, 0.55 });
@@ -369,6 +439,88 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     }
     if (status.len > 0) text(x, play_y, GOLD, "{s}", .{status});
     keyHint(x + 90 * S, play_y + 44 * S, "V", "COLLECTION", .{});
+    drawAccount(ui, mx, my + 5 * 58 * S + 10 * S);
+}
+
+/// The sign-in line under the title menu.
+fn drawAccount(ui: *const UiState, x: f32, y: f32) void {
+    const a = ui.auth;
+    if (a.code.len > 0) {
+        text(x, y, WHITE, "SIGN IN: OPEN", .{});
+        text(x, y + 20 * S, GOLD, "{s}", .{a.url});
+        text(x, y + 40 * S, WHITE, "AND ENTER", .{});
+        vf.draw(x + 110 * S, y + 36 * S, .{ .size = 18 * S, .weight = 0.9, .tracking = 0.8 }, a.code);
+        text(x, y + 66 * S, GREY, "(the browser should open by itself)", .{});
+        return;
+    }
+    if (a.working) {
+        text(x, y, GREY, "SIGNING IN...", .{});
+        return;
+    }
+    if (!a.signed_in) {
+        keyHint(x + 14 * S, y + 4 * S, "N", "SIGN IN WITH ID.NEELS.DEV", .{});
+        text(x, y + 26 * S, GREY, "for rank, levels and skin unlocks online", .{});
+        if (a.err.len > 0) text(x, y + 46 * S, RED, "{s}", .{a.err});
+        return;
+    }
+    const p = &ui.profile;
+    var rb: [32]u8 = undefined;
+    if (p.valid) {
+        const rank = progress.rankOf(p.mmr);
+        const rc = progress.tiers[rank.tier].color;
+        text(x, y, WHITE, "{s}", .{a.name});
+        text(x, y + 20 * S, .{ @intFromFloat(rc[0] * 255), @intFromFloat(rc[1] * 255), @intFromFloat(rc[2] * 255) }, "{s}  ({d} MMR)", .{ progress.rankName(rank, &rb), p.mmr });
+        text(x, y + 40 * S, GREY, "LEVEL {d}", .{p.level});
+        // XP bar
+        const bw = 180 * S;
+        rect(x + 90 * S, y + 46 * S, bw, 4 * S, .{ 1, 1, 1, 0.12 });
+        rect(x + 90 * S, y + 46 * S, bw * @as(f32, @floatFromInt(p.xp_into)) / @as(f32, @floatFromInt(@max(p.xp_need, 1))), 4 * S, .{ 0.95, 0.38, 0.32, 1 });
+    } else {
+        text(x, y, WHITE, "{s}", .{a.name});
+        text(x, y + 20 * S, GREY, "signed in", .{});
+    }
+    keyHint(x + 14 * S, y + 72 * S, "P", "PROFILE", .{});
+    keyHint(x + 130 * S, y + 72 * S, "L", "SIGN OUT", .{});
+}
+
+/// Your record and recent matches (P on the title).
+fn drawProfile(ui: *const UiState) void {
+    rect(0, 0, W, H, .{ 0.03, 0.04, 0.06, 0.92 });
+    const p = &ui.profile;
+    const x = W * 0.5 - 380 * S;
+    var y = H * 0.12;
+    vf.draw(x, y, .{ .size = 32 * S, .weight = 0.95, .tracking = 0.5 }, "PROFILE");
+    text(x + 560 * S, y + 6 * S, GREY, "ESC / P TO CLOSE", .{});
+    y += 56 * S;
+    if (!p.valid) {
+        text(x, y, GREY, "{s}", .{if (ui.auth.signed_in) "loading your record from the server..." else "sign in (N on the title) to keep a record"});
+        return;
+    }
+    var rb: [32]u8 = undefined;
+    const rank = progress.rankOf(p.mmr);
+    const rc = progress.tiers[rank.tier].color;
+    text(x, y, WHITE, "{s}", .{p.name()});
+    text(x + 260 * S, y, .{ @intFromFloat(rc[0] * 255), @intFromFloat(rc[1] * 255), @intFromFloat(rc[2] * 255) }, "{s}   {d} MMR", .{ progress.rankName(rank, &rb), p.mmr });
+    text(x + 560 * S, y, GREY, "LEVEL {d}  ({d}/{d} XP)", .{ p.level, p.xp_into, p.xp_need });
+    y += 32 * S;
+    const kd = @as(f32, @floatFromInt(p.kills)) / @as(f32, @floatFromInt(@max(p.deaths, 1)));
+    const wr = if (p.matches == 0) 0 else p.wins * 100 / p.matches;
+    text(x, y, GREY, "{d} MATCHES   {d}% WON   K/D {d:.2}   {d} KILLS   {d} ASSISTS", .{ p.matches, wr, kd, p.kills, p.assists });
+    y += 44 * S;
+    text(x, y, GREY, "RECENT MATCHES", .{});
+    y += 26 * S;
+    if (p.n_history == 0) text(x, y, GREY, "none yet: quick play counts towards rank", .{});
+    for (p.history[0..p.n_history]) |h| {
+        const c: [3]u8 = if (h.won) TEAL else RED;
+        text(x, y, c, "{s}  {d:>2}-{d:<2}", .{ if (h.won) "WIN " else "LOSS", h.rounds_us, h.rounds_them });
+        text(x + 140 * S, y, WHITE, "{d:>2}/{d:>2}/{d:>2}   {d:>5} DMG   {d:>2}% HS", .{ h.kills, h.deaths, h.assists, h.damage, h.hs_pct });
+        text(x + 470 * S, y, GREY, "+{d} XP", .{h.xp});
+        if (h.ranked) {
+            text(x + 580 * S, y, if (h.mmr_delta >= 0) TEAL else RED, "{s}{d} MMR", .{ if (h.mmr_delta >= 0) "+" else "", h.mmr_delta });
+        } else text(x + 580 * S, y, GREY, "UNRANKED", .{});
+        y += 24 * S;
+        if (y > H - 40 * S) break;
+    }
 }
 
 var title_rects: [4][4]f32 = @splat(.{ 0, 0, 0, 0 });
@@ -1027,6 +1179,12 @@ fn drawCollection(ui: *const UiState, view: *const View) void {
             fl += part.len;
         }
         lbl(cx + 16 * S, cy + card_h - 52 * S, 4 * TS, MUTED4, .left, "{s}", .{if (fl > 0) fb[0..fl] else "DEFAULT FINISH"});
+        const need = progress.unlockLevel(sk.tier);
+        const level: u32 = if (ui.profile.valid) ui.profile.level else 1;
+        if (level < need) {
+            // usable in practice; online it needs the level
+            lbl(cx + 16 * S, cy + card_h - 26 * S - 22 * S, 3.8 * TS, GOLD4, .left, "ONLINE: LEVEL {d}", .{need});
+        }
         if (equipped) {
             lbl(cx + card_w - 16 * S, cy + card_h - 26 * S, 4.6 * TS, ALLY4, .right, "EQUIPPED", .{});
         } else if (hov) {
@@ -1148,24 +1306,29 @@ fn drawBuyMenu(g: *const game.Game, p: *const game.Agent, ui: *const UiState) vo
     textCentered(W * 0.5, H - 40 * S, GREY, "CLICK TO BUY  -  B CLOSES", .{});
 }
 
-fn drawScoreboard(g: *const game.Game, view: *const View) void {
-    const pw = 640 * S;
+fn drawScoreboard(g: *const game.Game, view: *const View, ui: *const UiState) void {
+    const pw = 820 * S;
     const ph = 400 * S;
     const x = W * 0.5 - pw * 0.5;
     const y = H * 0.5 - ph * 0.5 + 40 * S;
+    if (g.phase == .match_end) drawMatchSummary(g, view, ui, y - 20 * S);
     rect(x, y, pw, ph, .{ 0.04, 0.05, 0.08, 0.9 });
     const pt = g.agents[view.me].team;
-    text(x + 20 * S, y + 14 * S, GREY, "NAME            K    D    CREDITS", .{});
+    text(x + 20 * S, y + 14 * S, GREY, "NAME             K   D   A   DMG/R  HS%   CREDITS", .{});
+    const rounds: u32 = @max(1, g.round - @intFromBool(g.phase == .buy and g.round > 1));
     var row: f32 = 0;
     inline for (.{ true, false }) |allies| {
-        for (g.agents[0..g.num_agents]) |a| {
+        for (g.agents[0..g.num_agents], 0..) |a, ai| {
             if ((a.team == pt) != allies) continue;
             const ry = y + 46 * S + row * 30 * S;
             const c = if (!a.alive) GREY else if (allies) TEAL else RED;
+            if (ai == view.me) rect(x + 8 * S, ry - 6 * S, pw - 16 * S, 26 * S, .{ 1, 1, 1, 0.06 });
+            const hs = if (a.hits == 0) 0 else a.headshots * 100 / a.hits;
+            const adr = a.damage_dealt / rounds;
             if (allies) {
-                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}   {d:>6}", .{ a.name(), a.kills, a.deaths, a.credits });
+                text(x + 20 * S, ry, c, "{s:<15}  {d:>2}  {d:>2}  {d:>2}   {d:>4}  {d:>3}   {d:>6}", .{ a.name(), a.kills, a.deaths, a.assists, adr, hs, a.credits });
             } else {
-                text(x + 20 * S, ry, c, "{s:<14}  {d:>2}   {d:>2}        -", .{ a.name(), a.kills, a.deaths });
+                text(x + 20 * S, ry, c, "{s:<15}  {d:>2}  {d:>2}  {d:>2}   {d:>4}  {d:>3}        -", .{ a.name(), a.kills, a.deaths, a.assists, adr, hs });
             }
             const wn: []const u8 = if (a.primary) |pw2| wpn.get(pw2).name else wpn.get(a.secondary).name;
             text(x + pw - 20 * S - tw(wn.len), ry, GREY, "{s}", .{wn});
@@ -1175,5 +1338,27 @@ fn drawScoreboard(g: *const game.Game, view: *const View) void {
     }
     if (g.phase == .match_end) {
         textCentered(W * 0.5, y + ph - 40 * S, GOLD, "Match over  -  a new match starts shortly", .{});
+    }
+}
+
+/// Above the scoreboard when a match ends: the result, your line, and (signed
+/// in, online) what it was worth.
+fn drawMatchSummary(g: *const game.Game, view: *const View, ui: *const UiState, bottom: f32) void {
+    const me = &g.agents[view.me];
+    const sq = me.squad;
+    const won = g.score[sq] > g.score[~sq];
+    const y = bottom - 150 * S;
+    rect(W * 0.5 - 410 * S, y, 820 * S, 140 * S, .{ 0.04, 0.05, 0.08, 0.9 });
+    vf.drawCentered(W * 0.5, y + 14 * S, .{ .size = 34 * S, .weight = 0.95, .tracking = 0.6 }, if (won) "VICTORY" else "DEFEAT");
+    textCentered(W * 0.5, y + 58 * S, if (won) TEAL else RED, "{d}  -  {d}", .{ g.score[sq], g.score[~sq] });
+    const hs = if (me.hits == 0) 0 else me.headshots * 100 / me.hits;
+    textCentered(W * 0.5, y + 84 * S, WHITE, "YOU   {d} / {d} / {d}    {d} DAMAGE    {d}% HEADSHOTS", .{ me.kills, me.deaths, me.assists, me.damage_dealt, hs });
+    const r = ui.result;
+    if (r.valid) {
+        var b: [96]u8 = undefined;
+        const mmr = if (r.ranked) std.fmt.bufPrint(&b, "   {s}{d} MMR", .{ if (r.mmr_delta >= 0) "+" else "", r.mmr_delta }) catch "" else "   UNRANKED";
+        textCentered(W * 0.5, y + 110 * S, GOLD, "+{d} XP{s}{s}", .{ r.xp, mmr, if (r.level_up) "   LEVEL UP!" else "" });
+    } else if (ui.room_len > 0 and !ui.auth.signed_in) {
+        textCentered(W * 0.5, y + 110 * S, GREY, "SIGN IN TO EARN XP AND RANK", .{});
     }
 }

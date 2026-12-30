@@ -100,6 +100,10 @@ pub const NetClient = struct {
     text_buf: [4096]u8 = undefined,
     text_len: usize = 0,
     text_new: bool = false,
+    /// sign-in to send before connecting (online, when signed in)
+    auth_buf: [4096]u8 = undefined,
+    auth_len: usize = 0,
+    auth_sent: bool = false,
     nonce: u32,
     name_buf: [16]u8 = undefined,
     name_len: usize = 0,
@@ -195,6 +199,19 @@ pub const NetClient = struct {
         }
     }
 
+    /// Sign in on this connection before joining (an id.neels.dev ID token).
+    pub fn setAuth(c: *NetClient, id_token: []const u8) void {
+        const prefix = "{\"t\":\"auth\",\"token\":\"";
+        const suffix = "\"}";
+        if (prefix.len + id_token.len + suffix.len > c.auth_buf.len) return;
+        // a JWT is base64url and dots: nothing to escape
+        for (id_token) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return;
+        @memcpy(c.auth_buf[0..prefix.len], prefix);
+        @memcpy(c.auth_buf[prefix.len..][0..id_token.len], id_token);
+        @memcpy(c.auth_buf[prefix.len + id_token.len ..][0..suffix.len], suffix);
+        c.auth_len = prefix.len + id_token.len + suffix.len;
+    }
+
     pub fn linkOpen(c: *NetClient) bool {
         return switch (c.link) {
             .udp => true,
@@ -247,6 +264,9 @@ pub const NetClient = struct {
                 if (now - c.connect_start_ns > proto.TIMEOUT_NS * 2) {
                     c.state = .timed_out;
                 } else if (now >= c.connect_resend_ns and c.linkOpen()) {
+                    // the sign-in goes first: the server handles messages in order
+                    if (!c.auth_sent and c.auth_len > 0) c.sendText(c.auth_buf[0..c.auth_len]);
+                    c.auth_sent = true;
                     c.connect_resend_ns = now + 250 * std.time.ns_per_ms;
                     var w = wire.Writer.init(&c.send_buf);
                     proto.writeConnect(&w, .{

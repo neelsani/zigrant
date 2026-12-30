@@ -3,6 +3,7 @@ pub const math = @import("math.zig");
 pub const map = @import("map.zig");
 pub const weapons = @import("weapons.zig");
 pub const skins = @import("skins.zig");
+pub const progress = @import("progress.zig");
 pub const game = @import("game.zig");
 pub const bots = @import("bots.zig");
 pub const net = struct {
@@ -15,6 +16,7 @@ test {
     _ = math;
     _ = map;
     _ = game;
+    _ = progress;
     _ = net.wire;
     _ = net.protocol;
 }

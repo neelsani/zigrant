@@ -71,6 +71,8 @@ pub const Options = struct {
     ws_addr: ?udp.Address = null,
     /// no UDP socket (a lobby reached only through the WebSocket proxy)
     no_udp: bool = false,
+    /// sign-in and player records (lobby servers): records go here
+    data_dir: ?[]const u8 = null,
 };
 
 /// Who a packet came from: a UDP address or a WebSocket connection.
@@ -88,7 +90,13 @@ pub const Peer = union(enum) {
 
 const ws = if (udp.is_web) struct {
     pub const Hub = void;
+    pub const MAX_CONNS = 1;
 } else @import("ws.zig");
+const accounts = if (udp.is_web) struct {
+    pub const Accounts = void;
+    pub const Player = void;
+} else @import("accounts.zig");
+const progress = shared.progress;
 
 /// Seconds a lobby room lives on with no humans in it.
 const EMPTY_ROOM_TTL_NS: i96 = 60 * std.time.ns_per_s;
@@ -105,6 +113,8 @@ pub const Room = struct {
     private: bool = false,
     /// when the last human left (0: someone is here)
     empty_since: i96 = 0,
+    /// the match has ended and its results were recorded
+    recorded: bool = false,
 
     fn init(r: *Room, s: *Server, seed: u64) void {
         r.* = .{ .server = s, .g = game.Game.init(seed, s.opts.difficulty) };
@@ -142,7 +152,12 @@ pub const Room = struct {
             }
             // keep the jitter buffer short so input latency stays low
             while (c.q_len > MAX_QUEUED_BEFORE_DROP) _ = c.pop();
-            if (c.pop()) |cmd| {
+            if (c.pop()) |cmd_in| {
+                var cmd = cmd_in;
+                // online, skins must be unlocked (guests: level 1's)
+                if (r.server.opts.lobby) if (cmd.equip) |eq| {
+                    if (!progress.skinUnlocked(eq[1], r.server.levelOf(c))) cmd.equip = null;
+                };
                 c.last_cmd = cmd;
                 c.last_processed_seq = cmd.seq;
                 cmds[c.agent] = cmd;
@@ -162,6 +177,10 @@ pub const Room = struct {
         }
         r.g.update(game.TICK_DT, &cmds);
         if (r.g.tick % proto.SNAPSHOT_INTERVAL == 0) r.sendSnapshots(now);
+        if (r.g.phase == .match_end and !r.recorded) {
+            r.recorded = true;
+            r.server.recordMatch(r);
+        } else if (r.g.phase != .match_end) r.recorded = false;
         if (r.humans() == 0) {
             if (r.empty_since == 0) r.empty_since = now;
         } else r.empty_since = 0;
@@ -211,8 +230,19 @@ pub const Room = struct {
         }
     }
 
+    /// Results count towards rank: public lobby matches.
+    pub fn ranked(r: *const Room) bool {
+        return r.server.opts.lobby and !r.private;
+    }
+
     fn accept(r: *Room, c: *const ClientSlot) proto.Accept {
-        var a: proto.Accept = .{ .nonce = c.nonce, .agent = c.agent, .tick = r.g.tick, .private = r.private };
+        var a: proto.Accept = .{
+            .nonce = c.nonce,
+            .agent = c.agent,
+            .tick = r.g.tick,
+            .private = r.private,
+            .ranked = r.ranked() and r.server.playerOf(&c.addr) != null,
+        };
         a.room = r.code;
         a.room_len = r.code_len;
         return a;
@@ -237,6 +267,8 @@ pub const Room = struct {
         const a = &r.g.agents[c.agent];
         a.controller = if (req.autopilot) .bot else .human;
         if (req.name.len > 0) a.setName(req.name);
+        // signed in: you play under your id.neels.dev username
+        if (!udp.is_web) if (r.server.playerOf(&from)) |p| a.setName(p.name());
         if (r.g.practice and a.controller == .human) {
             // practice: you start with a clean loadout and unlimited money
             a.credits = game.MAX_CREDITS;
@@ -283,6 +315,9 @@ pub const Server = struct {
     opts: Options,
     sock: ?udp.Socket = null,
     wsh: if (udp.is_web) void else ?*ws.Hub = if (udp.is_web) {} else null,
+    accts: if (udp.is_web) void else ?*accounts.Accounts = if (udp.is_web) {} else null,
+    /// who is signed in on each WebSocket connection (by slot)
+    signed_in: [ws.MAX_CONNS]SignIn = @splat(.{}),
     rooms: []?*Room = &.{},
     rng: std.Random.DefaultPrng,
     recv_buf: [ws_msg_max]u8 = undefined,
@@ -298,6 +333,11 @@ pub const Server = struct {
             const addr = if (opts.local_only) udp.loopback(opts.port) else udp.any(opts.port);
             s.sock = try udp.Socket.open(io, addr);
         }
+        if (!udp.is_web) if (opts.data_dir) |dir| {
+            const a = try alloc.create(accounts.Accounts);
+            try a.init(io, alloc, dir);
+            s.accts = a;
+        };
         if (!udp.is_web) if (opts.ws_addr) |wa| {
             const h = try alloc.create(ws.Hub);
             try h.start(io, wa);
@@ -378,6 +418,7 @@ pub const Server = struct {
             .packet => s.handlePacket(.{ .ws = msg.from }, msg.data),
             .text => s.handleText(msg.from, msg.data),
             .closed => {
+                s.signOut(msg.from);
                 const peer: Peer = .{ .ws = msg.from };
                 if (s.findClient(&peer)) |f| {
                     log.info("[{s}] client on agent {d} left", .{ f.room.codeSlice(), f.client.agent });
@@ -387,11 +428,123 @@ pub const Server = struct {
         };
     }
 
-    /// Text messages over the WebSocket: sign-in (accounts.zig).
+    const SignIn = struct {
+        conn: u32 = 0,
+        player: if (udp.is_web) void else ?*accounts.Player = if (udp.is_web) {} else null,
+    };
+
+    /// The signed-in player on a connection, if any.
+    pub fn playerOf(s: *Server, peer: *const Peer) if (udp.is_web) ?void else ?*accounts.Player {
+        if (udp.is_web) return null;
+        const id = switch (peer.*) {
+            .ws => |id| id,
+            .udp => return null,
+        };
+        const si = &s.signed_in[id & 0xff];
+        return if (si.conn == id) si.player else null;
+    }
+
+    fn levelOf(s: *Server, c: *const ClientSlot) u32 {
+        if (udp.is_web) return 1;
+        return if (s.playerOf(&c.addr)) |p| p.level() else 1;
+    }
+
+    fn signOut(s: *Server, conn: u32) void {
+        if (udp.is_web) return;
+        const si = &s.signed_in[conn & 0xff];
+        if (si.conn != conn) return;
+        if (si.player) |p| s.accts.?.release(p);
+        si.* = .{};
+    }
+
+    /// Text messages over the WebSocket: JSON, `{"t":"auth","token":...}`
+    /// to sign in with an id.neels.dev ID token.
     fn handleText(s: *Server, from: u32, data: []const u8) void {
-        _ = s;
-        _ = from;
-        _ = data;
+        if (udp.is_web) return;
+        var arena_state: std.heap.ArenaAllocator = .init(alloc);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const Msg = struct { t: []const u8 = "", token: []const u8 = "" };
+        const msg = std.json.parseFromSliceLeaky(Msg, arena, data, .{ .ignore_unknown_fields = true }) catch return;
+        if (!std.mem.eql(u8, msg.t, "auth")) return;
+        const a = s.accts orelse return s.sendJson(from, .{ .t = "auth_error", .why = "this server has no accounts" });
+        const claims = a.verify(arena, msg.token) catch |e| {
+            log.info("sign-in refused: {t}", .{e});
+            return s.sendJson(from, .{ .t = "auth_error", .why = @errorName(e) });
+        };
+        const p = a.acquire(claims) catch |e| return s.sendJson(from, .{ .t = "auth_error", .why = @errorName(e) });
+        s.signOut(from);
+        s.signed_in[from & 0xff] = .{ .conn = from, .player = p };
+        log.info("{s} signed in", .{p.name()});
+        s.sendProfile(from, p);
+    }
+
+    fn sendJson(s: *Server, to: u32, v: anytype) void {
+        if (udp.is_web) return;
+        var buf: [ws.MAX_MSG]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        std.json.Stringify.value(v, .{}, &w) catch return;
+        if (s.wsh) |h| h.sendText(to, w.buffered());
+    }
+
+    fn sendProfile(s: *Server, to: u32, p: *const accounts.Player) void {
+        if (udp.is_web) return;
+        var buf: [ws.MAX_MSG]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        p.writeProfile(&w) catch return;
+        if (s.wsh) |h| h.sendText(to, w.buffered());
+    }
+
+    /// The match in `r` ended: each signed-in player's record gets it.
+    fn recordMatch(s: *Server, r: *Room) void {
+        if (udp.is_web) return;
+        const a = s.accts orelse return;
+        const g = &r.g;
+        const winner: u1 = if (g.score[0] >= game.ROUNDS_TO_WIN) 0 else 1;
+        // team strength: signed-in players' MMR, bots by difficulty
+        var sum: [2]f32 = .{ 0, 0 };
+        var n: [2]f32 = .{ 0, 0 };
+        for (g.agents[0..g.num_agents], 0..) |ag, i| {
+            var mmr = progress.botMmr(@intFromEnum(s.opts.difficulty));
+            for (r.clients) |c| {
+                if (c.active and c.agent == i) if (s.playerOf(&c.addr)) |p| {
+                    mmr = @floatFromInt(p.mmr);
+                };
+            }
+            sum[ag.squad] += mmr;
+            n[ag.squad] += 1;
+        }
+        const now_s: i64 = @intCast(@divTrunc(std.Io.Clock.real.now(s.io).nanoseconds, std.time.ns_per_s));
+        for (r.clients) |c| {
+            if (!c.active) continue;
+            const p = s.playerOf(&c.addr) orelse continue;
+            const ag = &g.agents[c.agent];
+            const sq = ag.squad;
+            const won = sq == winner;
+            const ranked = r.ranked();
+            const delta: i32 = if (ranked) progress.mmrDelta(sum[sq] / @max(n[sq], 1), sum[~sq] / @max(n[~sq], 1), won) else 0;
+            const rec: accounts.MatchRecord = .{
+                .time = now_s,
+                .won = won,
+                .rounds_us = @intCast(g.score[sq]),
+                .rounds_them = @intCast(g.score[~sq]),
+                .kills = ag.kills,
+                .deaths = ag.deaths,
+                .assists = ag.assists,
+                .damage = ag.damage_dealt,
+                .hs_pct = if (ag.hits == 0) 0 else @intCast(ag.headshots * 100 / ag.hits),
+                .ranked = ranked,
+                .mmr_delta = delta,
+                .xp = progress.matchXp(won, g.score[sq], ag.kills, ag.assists),
+            };
+            const before = p.level();
+            p.addMatch(rec);
+            a.save(p);
+            log.info("[{s}] {s}: {s}, {d} xp, mmr {d} ({d:>3})", .{ r.codeSlice(), p.name(), if (won) "win" else "loss", rec.xp, p.mmr, delta });
+            const id = c.addr.ws;
+            s.sendJson(id, .{ .t = "result", .won = won, .xp = rec.xp, .mmr_delta = delta, .ranked = ranked, .level_up = p.level() > before });
+            s.sendProfile(id, p);
+        }
     }
 
     pub fn tick(s: *Server) void {
@@ -547,6 +700,10 @@ pub const Server = struct {
         return r;
     }
 };
+
+test {
+    if (!udp.is_web) _ = accounts;
+}
 
 /// a is newer than b with u16 wraparound
 pub fn seqNewer(a: u16, b: u16) bool {

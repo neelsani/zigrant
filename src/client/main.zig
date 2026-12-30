@@ -27,6 +27,8 @@ const render = @import("render.zig");
 const hud = @import("hud.zig");
 const audio = @import("audio.zig");
 const NetClientMod = @import("net_client.zig");
+const authmod = @import("auth.zig");
+const WsClient = @import("ws_client.zig").WsClient;
 const NetClient = NetClientMod.NetClient;
 
 const Vec3 = m.Vec3;
@@ -59,6 +61,13 @@ const state = struct {
     var connect_addr: ?udp.Address = null;
     var server_url_buf: [256]u8 = undefined;
     var server_url: []const u8 = DEFAULT_SERVER;
+    var auth: authmod.Auth = undefined;
+    /// on the title, signed in: a short visit to the lobby for your profile
+    var prof_ws: WsClient = undefined;
+    var prof_active = false;
+    var prof_sent = false;
+    var prof_started_ns: i96 = 0;
+    var prof_last_ns: i96 = 0;
     var name_buf: [16]u8 = undefined;
     var name_len: usize = 0;
     var autopilot = false;
@@ -187,6 +196,8 @@ fn startSession(kind: Session) void {
         setStatus("Network error: {s}", .{@errorName(e)});
         return;
     };
+    state.ui.result = .{};
+    if (kind == .online) if (state.auth.token()) |t| state.net.setAuth(t);
     state.net_active = true;
     state.num_feed = 0;
     state.last_round = 0;
@@ -241,6 +252,22 @@ fn backToTitle() void {
 /// Title menu keys: arrows to choose, enter to start, typing a room code.
 fn titleKey(k: sapp.Keycode) void {
     const ui = &state.ui;
+    if (ui.profile_open) {
+        if (k == .ESCAPE or k == .P) ui.profile_open = false;
+        return;
+    }
+    if (!ui.entering_code) switch (k) {
+        .N => if (state.auth.status() != .signed_in) state.auth.begin(),
+        .L => if (state.auth.status() == .signed_in) {
+            state.auth.signOut();
+            ui.profile = .{};
+        },
+        .P => {
+            ui.profile_open = true;
+            state.prof_last_ns = 0; // fetch it fresh
+        },
+        else => {},
+    };
     if (ui.entering_code) switch (k) {
         .BACKSPACE => if (ui.code_len > 0) {
             ui.code_len -= 1;
@@ -254,6 +281,84 @@ fn titleKey(k: sapp.Keycode) void {
         .ENTER, .KP_ENTER, .SPACE => activateMenu(ui.menu_sel),
         else => {},
     }
+}
+
+/// Text from the game server: your profile, a match result, a refused
+/// sign-in.
+fn onServerText(data: []const u8) void {
+    var buf: [32 * 1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const al = fba.allocator();
+    const Head = struct { t: []const u8 = "" };
+    const head = std.json.parseFromSliceLeaky(Head, al, data, .{ .ignore_unknown_fields = true }) catch return;
+    const ui = &state.ui;
+    if (std.mem.eql(u8, head.t, "profile")) {
+        const P = struct {
+            name: []const u8 = "",
+            level: u32 = 1,
+            xp_into: u32 = 0,
+            xp_need: u32 = 600,
+            mmr: i32 = 1000,
+            matches: u32 = 0,
+            wins: u32 = 0,
+            kills: u64 = 0,
+            deaths: u64 = 0,
+            assists: u64 = 0,
+            damage: u64 = 0,
+            history: []const hud.MatchLine = &.{},
+        };
+        const p = std.json.parseFromSliceLeaky(P, al, data, .{ .ignore_unknown_fields = true }) catch return;
+        var pr: hud.Profile = .{ .valid = true, .level = p.level, .xp_into = p.xp_into, .xp_need = p.xp_need, .mmr = p.mmr, .matches = p.matches, .wins = p.wins, .kills = p.kills, .deaths = p.deaths, .assists = p.assists, .damage = p.damage };
+        pr.name_len = @min(p.name.len, pr.name_buf.len);
+        @memcpy(pr.name_buf[0..pr.name_len], p.name[0..pr.name_len]);
+        pr.n_history = @min(p.history.len, pr.history.len);
+        @memcpy(pr.history[0..pr.n_history], p.history[0..pr.n_history]);
+        ui.profile = pr;
+    } else if (std.mem.eql(u8, head.t, "result")) {
+        const R = struct { won: bool = false, xp: u32 = 0, mmr_delta: i32 = 0, ranked: bool = false, level_up: bool = false };
+        const r = std.json.parseFromSliceLeaky(R, al, data, .{ .ignore_unknown_fields = true }) catch return;
+        ui.result = .{ .valid = true, .won = r.won, .xp = r.xp, .mmr_delta = r.mmr_delta, .ranked = r.ranked, .level_up = r.level_up };
+        if (r.level_up) audio.play(.kill, 0.8, 0);
+    } else if (std.mem.eql(u8, head.t, "auth_error")) {
+        std.log.warn("the server refused the sign-in: {s}", .{data});
+    }
+}
+
+/// On the title, signed in: fetch your profile from the lobby now and then.
+fn titleProfile() void {
+    const now = udp.nowNs(state.io);
+    if (state.prof_active) {
+        var buf: [16 * 1024]u8 = undefined;
+        if (!state.prof_sent and state.prof_ws.state() == .open) {
+            if (state.auth.token()) |t| {
+                var nc: [5000]u8 = undefined;
+                const msg = std.fmt.bufPrint(&nc, "{{\"t\":\"auth\",\"token\":\"{s}\"}}", .{t}) catch "";
+                state.prof_ws.sendText(msg);
+            }
+            state.prof_sent = true;
+        }
+        var done = false;
+        while (state.prof_ws.poll(&buf)) |msg| if (msg.kind == .text) {
+            onServerText(msg.data);
+            done = true;
+        };
+        const st = state.prof_ws.state();
+        if (done or st == .failed or st == .closed or now - state.prof_started_ns > 10 * std.time.ns_per_s) {
+            state.prof_ws.close();
+            state.prof_active = false;
+        }
+        return;
+    }
+    if (state.ui.started or state.auth.status() != .signed_in) return;
+    // every 2 minutes, or right away when there's nothing yet
+    const due: i96 = if (state.ui.profile.valid) 120 * std.time.ns_per_s else 15 * std.time.ns_per_s;
+    if (state.prof_last_ns != 0 and now - state.prof_last_ns < due) return;
+    if (state.auth.token() == null) return;
+    state.prof_last_ns = now;
+    state.prof_ws.start(state.io, state.server_url) catch return;
+    state.prof_active = true;
+    state.prof_sent = false;
+    state.prof_started_ns = now;
 }
 
 fn stopSession() void {
@@ -291,6 +396,7 @@ export fn init() void {
         .logger = .{ .func = slog.func },
     });
     audio.init();
+    state.auth.init(state.io);
     hud.init();
 
     // the renderer only needs the static map geometry
@@ -723,6 +829,20 @@ export fn frame() void {
         state.num_feed -= 1;
     }
 
+    // the title's sign-in line, and your profile
+    {
+        const st = state.auth.status();
+        ui.auth = .{
+            .signed_in = st == .signed_in,
+            .name = state.auth.name(),
+            .code = if (st == .waiting) state.auth.userCode() else "",
+            .url = if (st == .waiting) state.auth.verifyUrl() else "",
+            .working = st == .working,
+            .err = if (st == .failed) state.auth.errorText() else "",
+        };
+        if (st != .signed_in and ui.profile.valid) ui.profile = .{};
+        titleProfile();
+    }
     if (!ui.started) {
         if (keyPressed(.LEFT)) ui.difficulty = switch (ui.difficulty) {
             .easy => .hard,
@@ -782,6 +902,7 @@ export fn frame() void {
     if (state.net_active) {
         const net = &state.net;
         net.pump();
+        while (net.takeText()) |t| onServerText(t);
         switch (net.state) {
             .connecting => {},
             .connected => if (net.have_snapshot) {

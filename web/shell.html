@@ -22,6 +22,57 @@
     <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
     <div id="status"><b>ZIGRANT</b><span id="msg">loading</span><div id="bar"><div id="fill"></div></div></div>
     <script>
+      // Sign-in with id.neels.dev: authorization code + PKCE (S256), a
+      // public client ("zigrant"). zigrant_auth_begin (web/auth.js) sends
+      // the browser off; it comes back here with ?code&state, which this
+      // swaps for tokens before the game starts.
+      var ZIGRANT_AUTH = {
+        issuer: 'https://id.neels.dev/auth/v1',
+        client: 'zigrant',
+        redirect: location.origin + location.pathname,
+        load: function () {
+          try { return JSON.parse(localStorage.getItem('zigrant_auth') || 'null'); } catch (e) { return null; }
+        },
+        store: function (t) {
+          var claims = JSON.parse(atob(t.id_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+          var old = ZIGRANT_AUTH.load() || {};
+          localStorage.setItem('zigrant_auth', JSON.stringify({
+            id_token: t.id_token,
+            refresh_token: t.refresh_token || old.refresh_token || null,
+            exp: claims.exp,
+            name: claims.preferred_username || 'player',
+          }));
+        },
+        tokenRequest: function (body) {
+          return fetch(ZIGRANT_AUTH.issuer + '/oidc/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(body),
+          }).then(function (r) {
+            if (!r.ok) throw new Error('token endpoint: ' + r.status);
+            return r.json();
+          });
+        },
+      };
+      var authParams = new URLSearchParams(location.search);
+      var AUTH_KEYS = ['code', 'state', 'iss', 'session_state', 'error', 'error_description'];
+      if (authParams.has('code') || authParams.has('error')) {
+        var pending = JSON.parse(sessionStorage.getItem('zigrant_pkce') || 'null');
+        sessionStorage.removeItem('zigrant_pkce');
+        if (pending && authParams.get('state') === pending.state && authParams.has('code')) {
+          ZIGRANT_AUTH.tokenRequest({
+            grant_type: 'authorization_code',
+            code: authParams.get('code'),
+            redirect_uri: ZIGRANT_AUTH.redirect,
+            client_id: ZIGRANT_AUTH.client,
+            code_verifier: pending.verifier,
+          }).then(ZIGRANT_AUTH.store).catch(function (e) { console.error('sign-in failed', e); });
+        }
+        AUTH_KEYS.forEach(function (k) { authParams.delete(k); });
+        var rest = authParams.toString();
+        history.replaceState(null, '', location.pathname + (rest ? '?' + rest : ''));
+      }
+
       var statusEl = document.getElementById('status');
       var Module = {
         canvas: document.getElementById('canvas'),
