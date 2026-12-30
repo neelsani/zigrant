@@ -42,21 +42,29 @@
         outputHash = "sha256-OPs8GmB+lVr/CVSBpk43Jr0rg8UOflZuhF8Ymvlg54w=";
       };
 
-      mkZigrant = pkgs: pkgs.stdenv.mkDerivation {
+      mkZigrant = pkgs: let isLinux = pkgs.stdenv.hostPlatform.isLinux; in pkgs.stdenv.mkDerivation {
         pname = "zigrant";
         version = "0.1.0";
         inherit src;
-        nativeBuildInputs = [ pkgs.zig_0_17.hook pkgs.pkg-config pkgs.autoPatchelfHook ];
-        buildInputs = linuxLibs pkgs;
+        nativeBuildInputs = [ pkgs.zig_0_17.hook ]
+          ++ lib.optionals isLinux [ pkgs.pkg-config pkgs.autoPatchelfHook ];
+        # macOS: Metal/Cocoa/AudioToolbox come from stdenv's Apple SDK
+        buildInputs = if isLinux then linuxLibs pkgs else [ pkgs.apple-sdk ];
         # GL and the sound server are opened at runtime by the driver stack
-        runtimeDependencies = [ pkgs.libGL pkgs.libpulseaudio ];
+        runtimeDependencies = lib.optionals isLinux [ pkgs.libGL pkgs.libpulseaudio ];
         zigBuildFlags = [ "-Doptimize=ReleaseFast" ];
         dontSetZigDefaultFlags = true;
         postConfigure = ''
           cp -r --no-preserve=mode ${zigDeps pkgs} zig-pkg
           # sokol-shdc is a prebuilt binary run during the build
-          chmod +x zig-pkg/*/bin/linux*/sokol-shdc 2>/dev/null || true
+          chmod +x zig-pkg/*/bin/*/sokol-shdc* 2>/dev/null || true
+        '' + lib.optionalString isLinux ''
           autoPatchelf zig-pkg 2>/dev/null || true
+        '' + lib.optionalString (!isLinux) ''
+          # Zig only looks for the macOS SDK through xcode-select, which the
+          # sandbox lacks; it also reads framework dirs from NIX_CFLAGS_COMPILE.
+          export NIX_CFLAGS_COMPILE="$NIX_CFLAGS_COMPILE -iframework $SDKROOT/System/Library/Frameworks -isystem $SDKROOT/usr/include"
+          export NIX_LDFLAGS="$NIX_LDFLAGS -L$SDKROOT/usr/lib"
         '';
         # unit + loopback-UDP networking tests
         doCheck = true;
@@ -89,15 +97,16 @@
         patchelf --set-interpreter ${if pkgs.stdenv.hostPlatform.isAarch64 then "/lib/ld-linux-aarch64.so.1" else "/lib64/ld-linux-x86-64.so.2"} --remove-rpath $out/zigrant/zigrant
       '';
     in {
-      packages = forAll linux (pkgs: rec {
+      packages = forAll systems (pkgs: rec {
         zigrant = mkZigrant pkgs;
         default = zigrant;
         deps = zigDeps pkgs;
         windows = mkWindows pkgs;
+      } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         portable = mkPortable pkgs;
       });
 
-      checks = forAll linux (pkgs: { zigrant = self.packages.${pkgs.system}.zigrant; });
+      checks = forAll systems (pkgs: { zigrant = self.packages.${pkgs.system}.zigrant; });
 
       devShells = forAll systems (pkgs: {
         default = pkgs.mkShell {

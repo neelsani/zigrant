@@ -24,10 +24,10 @@ zig build test                           # sim, protocol, and real-UDP client/se
 ./zig-out/bin/zigrant --connect 192.168.1.20:27015 --name Neel
 ```
 
-Linux and Windows builds (also what CI runs; tests run in the build):
+Nix packages (CI builds the Linux ones; tests run in the build):
 
 ```sh
-nix build .#zigrant     # Linux client + server, runs zig build test
+nix build               # native client + server (macOS or Linux), runs zig build test
 nix build .#windows     # cross-compiled zigrant.exe / zigrant-server.exe
 nix build .#portable    # Linux binaries without /nix/store paths (release tarball)
 ```

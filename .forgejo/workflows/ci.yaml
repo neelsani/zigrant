@@ -4,8 +4,8 @@ name: ci
 # sandbox and `zig build test` runs (unit tests plus client/server over
 # loopback UDP), the Windows build cross-compiles, and the portable Linux
 # tarball is assembled. On main, one release, `latest`, is replaced with the
-# Linux and Windows archives. (macOS builds need Apple's SDK: build them
-# locally with `nix develop -c zig build -Doptimize=ReleaseFast`.)
+# Linux and Windows archives. (The runners are Linux, so macOS isn't built
+# here: on a Mac, `nix build` builds it natively.)
 on:
   # Branches only: the release job recreates the `latest` tag, which must not
   # start another run.
@@ -87,7 +87,7 @@ jobs:
                 target_commitish: \$sha,
                 name: \"latest\",
                 prerelease: true,
-                body: \"Zigrant built from \(\$sha).\n\nWindows: unzip and run zigrant.exe.\nLinux (x86_64, glibc 2.36+, X11/XWayland, GL 4.1, PulseAudio or PipeWire): untar and run ./zigrant.\nmacOS: build from source with nix develop -c zig build -Doptimize=ReleaseFast.\nzigrant-server is the dedicated server.\"
+                body: \"Zigrant built from \(\$sha).\n\nWindows: unzip and run zigrant.exe.\nLinux (x86_64, glibc 2.36+, X11/XWayland, GL 4.1, PulseAudio or PipeWire): untar and run ./zigrant.\nmacOS: build from source with nix build (or zig build -Doptimize=ReleaseFast).\nzigrant-server is the dedicated server.\"
               }")" | jq -r .id)
 
             for file in dist/*; do
