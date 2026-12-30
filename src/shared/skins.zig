@@ -154,6 +154,23 @@ pub const skins = [_]Skin{
         .finisher = .implode,
         .flourish = true,
     },
+    .{
+        .name = "Coralglass",
+        .tier = .exclusive,
+        .body = .{ 0.86, 0.84, 0.8 },
+        .trim = .{ 0.04, 0.2, 0.22 },
+        .glow = .{ 1.0, 0.32, 0.5 },
+        .glow_trim = true,
+        .metal = 0.1,
+        .rough = 0.18,
+        .tracer = .{ 1.0, 0.45, 0.6 },
+        .flash = .{ 1.0, 0.5, 0.62 },
+        .shot_layer = .crystal,
+        .kill_set = .crystal,
+        .banner = true,
+        .finisher = .shatter,
+        .flourish = true,
+    },
 };
 
 pub fn get(id: u8) *const Skin {
