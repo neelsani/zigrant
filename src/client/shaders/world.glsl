@@ -76,9 +76,13 @@ out vec3 v_nrm;
 out vec4 v_col;
 out vec4 v_mat;
 out vec4 v_lpos;
+out vec4 v_bpos;
+out vec3 v_tan;
 
 void main() {
     vec4 wp = model * vec4(position, 1.0);
+    v_bpos = vec4(position, 0.0);
+    v_tan = vec3(0.0);
     gl_Position = vp * wp;
     v_wpos = wp.xyz;
     v_nrm = normalize(mat3(model) * normal);
@@ -120,6 +124,10 @@ in vec3 v_nrm;
 in vec4 v_col;
 in vec4 v_mat;
 in vec4 v_lpos;
+// bind-pose position (agents: xyz in the mesh's own space, w = 1)
+in vec4 v_bpos;
+// agents' hair: the direction the hair flows (world space)
+in vec3 v_tan;
 out vec4 frag_color;
 
 float shadowTerm(vec3 n, vec3 l) {
@@ -262,6 +270,29 @@ void main() {
             base *= 0.96 + 0.06 * vnoise(uv * 12.0);
         }
         float seam = 1.0 - smoothstep(0.0, 0.012, tileEdge(uv, 2.0));
+        if (rough >= 0.5 && abs(gn.y) > 0.9) {
+            // lanes: the pattern changes every 6 m block
+            float zone = hash12(floor(uv / 6.0) + 11.0);
+            if (zone < 0.33) {
+                // running-bond pavers, 1 x 0.5 m
+                vec2 q = uv / vec2(1.0, 0.5);
+                q.x += 0.5 * mod(floor(q.y), 2.0);
+                vec2 f = abs(fract(q) - 0.5);
+                float e = min((0.5 - f.x) * 1.0, (0.5 - f.y) * 0.5);
+                seam = 1.0 - smoothstep(0.0, 0.008, e);
+                base *= 0.93 + 0.12 * hash12(floor(q) + 5.0);
+            } else if (zone < 0.6) {
+                // slabs crossed by an inset steel expansion strip
+                float strip = 1.0 - smoothstep(0.03, 0.04, abs(mod(uv.x, 6.0) - 3.0));
+                base = mix(base, vec3(0.05, 0.055, 0.06), strip);
+                rough = mix(rough, 0.35, strip);
+                metal = mix(metal, 0.8, strip);
+            }
+            // scuffs: faint darker, smoother wear patches
+            float wear = smoothstep(0.55, 0.8, fbm(uv * 0.35 + 7.0));
+            base *= 1.0 - 0.1 * wear;
+            rough -= 0.12 * wear;
+        }
         base = mix(base, base * 0.45, seam);
         rough = mix(clamp(rough + 0.06 * (vnoise(uv * 3.0) - 0.5), 0.12, 1.0), 0.9, seam);
     }
@@ -317,6 +348,34 @@ void main() {
         n = normalize(gn - (t * (hx - h0) + b * (hy - h0)) / e * strength);
     }
 
+    // --- agents: fine surface detail in bind space (it sticks to the body),
+    // faded out before it would alias
+    bool agent = v_bpos.w > 0.5;
+    if (agent) {
+        vec3 bp = v_bpos.xyz;
+        float px = length(fwidth(bp));
+        if (id == 5) {
+            // woven fabric: a fine twill plus slubs
+            float f = 2200.0;
+            float fade = 1.0 - smoothstep(0.15, 0.5, px * f / 6.2832);
+            float tw = sin((bp.x + bp.y) * f) * sin((bp.z - bp.y) * f * 0.9);
+            base *= 1.0 + fade * (0.05 * tw + 0.05 * (vnoise(vec2(bp.x + bp.z, bp.y) * 900.0) - 0.5));
+            rough = clamp(rough + fade * 0.05 * tw, 0.04, 1.0);
+        } else if (id == 6) {
+            // skin: faint pores and mottling
+            float fade = 1.0 - smoothstep(0.15, 0.5, px * 1500.0 / 6.2832);
+            float po = vnoise(vec2(bp.x * 1500.0 + bp.z * 700.0, bp.y * 1500.0));
+            base *= 1.0 + fade * 0.04 * (po - 0.5);
+            rough = clamp(rough + fade * 0.1 * (po - 0.5), 0.04, 1.0);
+        } else if (id == 4 || id == 9) {
+            // leather / rubber: pebbled grain
+            float fade = 1.0 - smoothstep(0.15, 0.5, px * 1200.0 / 6.2832);
+            float g = vnoise(vec2(bp.x * 1200.0 + bp.y * 300.0, bp.z * 1200.0 - bp.y * 500.0));
+            base *= 1.0 + fade * 0.06 * (g - 0.5);
+            rough = clamp(rough + fade * 0.15 * (g - 0.5), 0.04, 1.0);
+        }
+    }
+
     // --- lighting
     vec3 V = normalize(cam_pos.xyz - p);
     vec3 L = sun_dir.xyz;
@@ -337,6 +396,31 @@ void main() {
 
     float sh = NdL > 0.0 ? shadowTerm(gn, L) : 0.0;
     vec3 direct = (kd * base + spec * PI) * sun_col.rgb * NdL * sh;
+    if (agent) {
+        // wrapped diffuse: light bleeds past the terminator (cloth, skin);
+        // skin warms where it turns away from the light
+        float w = id == 6 ? 0.45 : 0.25;
+        float ndl_raw = dot(n, L);
+        float wrap = clamp((ndl_raw + w) / (1.0 + w), 0.0, 1.0);
+        float shw = ndl_raw > -w ? shadowTerm(gn, L) : 0.0;
+        vec3 diff = kd * base * wrap;
+        if (id == 6) {
+            float band = wrap * (1.0 - smoothstep(0.0, 0.5, ndl_raw + 0.1));
+            diff += kd * base * vec3(0.55, 0.12, 0.05) * band * 0.9;
+        }
+        vec3 sp = spec * PI * NdL;
+        if (id == 15) {
+            // two lobes along the strands (Kajiya-Kay): a tight white shine
+            // and a broad tinted one shifted towards the tips
+            vec3 T = normalize(v_tan - n * dot(v_tan, n));
+            float th1 = dot(normalize(T + n * 0.08), H);
+            float th2 = dot(normalize(T - n * 0.12), H);
+            float s1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), 90.0);
+            float s2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), 18.0);
+            sp = (vec3(0.22) * s1 + base * 1.6 * s2 * 0.35) * smoothstep(-0.1, 0.3, ndl_raw);
+        }
+        direct = (diff + sp) * sun_col.rgb * max(shw, 0.0);
+    }
 
     // local point lights (muzzle flashes, explosions, lamps)
     for (int i = 0; i < 8; i++) {
@@ -365,6 +449,18 @@ void main() {
 
     // soft rim to separate characters from the background
     ambient += misc.w * pow(1.0 - NdV, 3.0) * sky_horizon.rgb * 0.5 * ao * ao;
+    // bounce from the sunlit floor: vertical faces near the ground pick up
+    // a warm fill (strongest at the foot, fading with height)
+    {
+        float side = 1.0 - abs(n.y);
+        float fall = exp(-max(p.y, 0.0) / 2.2);
+        ambient += kd * base * sun_col.rgb * vec3(0.52, 0.5, 0.47) * 0.085 * side * fall * ao * sun_dir.y;
+    }
+    if (agent) {
+        // a character fill: soft light from the viewer's side so agents in
+        // shade keep their colours and forms
+        ambient += kd * base * sky_horizon.rgb * (0.12 + 0.22 * max(dot(n, V), 0.0)) * ao;
+    }
 
     vec3 col = direct + ambient + emissive;
 
@@ -508,16 +604,21 @@ out vec3 v_nrm;
 out vec4 v_col;
 out vec4 v_mat;
 out vec4 v_lpos;
+out vec4 v_bpos;
+out vec3 v_tan;
 
 void main() {
     mat4 s = SKIN_MATRIX(joints, weights);
     vec4 wp = s * vec4(position, 1.0);
+    v_bpos = vec4(position, 1.0);
+    // hair flows out from the crown
+    v_tan = mat3(s) * normalize(position - vec3(0.0, 1.8, -0.03));
     gl_Position = vp * wp;
     v_wpos = wp.xyz;
     v_nrm = normalize(mat3(s) * normal);
     v_col = color0 * tint;
     v_mat = mat0;
-    if (mat0.x * 255.0 > 13.5) {
+    if (abs(mat0.x * 255.0 - 14.0) < 0.5) {
         v_col = vec4(team.rgb, 1.0);
         v_mat.x = 7.0 / 255.0;
     }

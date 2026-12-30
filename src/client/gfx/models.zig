@@ -543,7 +543,9 @@ pub fn buildOperator(b: *Builder, a: *const game.Agent, an: *const Anim, accent:
 }
 
 /// First-person arms + gun, built in a camera-aligned frame.
-pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [3]f32, skin_id: u8) Vec3 {
+/// `sculpted`: the gun and hands come from a sculpted prop mesh drawn with
+/// `frame`; only the forearms are built here.
+pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [3]f32, skin_id: u8, sculpted: bool) Vec3 {
     const gi = gunInfo(id);
     const suit: Surface = .{ .color = hex(0x30353C), .material = .cloth, .roughness = 0.85 };
     const plate: Surface = .{ .color = hex(0x4A5058), .material = .painted, .roughness = 0.45, .metal = 0.25 };
@@ -551,7 +553,7 @@ pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [
     const acc: Surface = .{ .color = .{ team_accent[0] * 0.55, team_accent[1] * 0.55, team_accent[2] * 0.55 }, .material = .painted, .roughness = 0.6 };
     const saved = b.xf;
     b.xf = frame;
-    buildGun(b, id, team_accent, skin_id);
+    if (!sculpted) buildGun(b, id, team_accent, skin_id);
     b.xf = saved;
     // arms come from below/behind the camera
     const grip = frame.mulPoint(.zero);
@@ -560,12 +562,15 @@ pub fn buildViewmodel(b: *Builder, frame: Mat4, id: wpn.WeaponId, team_accent: [
     const sh_l = frame.mulPoint(V(-0.28, -0.25, 0.32));
     const fr = ik(sh_r, grip, 0.3, 0.29, frame.mulPoint(V(0.6, -1, 0.3)).sub(frame.mulPoint(.zero)));
     const fl = ik(sh_l, support, 0.3, 0.29, frame.mulPoint(V(-0.6, -1, 0.3)).sub(frame.mulPoint(.zero)));
-    for ([_]@TypeOf(fr){ fr, fl }, [_]Vec3{ sh_r, sh_l }) |arm, sh| {
+    for ([_]@TypeOf(fr){ fr, fl }, [_]Vec3{ sh_r, sh_l }) |arm_ik, sh| {
+        var arm = arm_ik;
+        // with sculpted hands the sleeve stops at the glove's cuff
+        if (sculpted) arm.end = arm.end.add(arm.joint.sub(arm.end).norm().scale(0.1));
         b.limb(sh, arm.joint, 0.05, suit);
         b.limb(arm.joint, arm.end, 0.042, suit);
         b.limb(arm.joint.add(arm.end.sub(arm.joint).scale(0.5)), arm.end.add(arm.joint.sub(arm.end).scale(0.12)), 0.046, plate);
         b.limb(arm.joint.add(arm.end.sub(arm.joint).scale(0.8)), arm.end.add(arm.joint.sub(arm.end).scale(0.17)), 0.047, acc);
-        b.roundBox(arm.end, V(0.036, 0.04, 0.042), 0.028, glove, 1);
+        if (!sculpted) b.roundBox(arm.end, V(0.036, 0.04, 0.042), 0.028, glove, 1);
     }
     return frame.mulPoint(gi.muzzle);
 }

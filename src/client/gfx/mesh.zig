@@ -48,6 +48,8 @@ pub const SkinnedVertex = extern struct {
 };
 
 pub const TEAM_MATERIAL: u8 = 14;
+/// agents' hair: anisotropic highlight along the hair's flow
+pub const HAIR_MATERIAL: u8 = 15;
 
 pub const Surface = struct {
     color: [3]f32,

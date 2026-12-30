@@ -203,6 +203,10 @@ pub const Renderer = struct {
     /// sculpted agents on the GPU, per roster entry (null: not generated)
     agent_gpu: [agents.roster.len]?mesh.GpuMesh = @splat(null),
     pip_skinned: sg.Pipeline = .{},
+    /// sculpted first-person props, drawn with the viewmodel frame
+    vm_sting: ?mesh.GpuMesh = null,
+    vm_prop: ?mesh.GpuMesh = null,
+    vm_frame: Mat4 = Mat4.identity,
     pip_shadow_skinned: sg.Pipeline = .{},
     pip_outline_skinned: sg.Pipeline = .{},
     skin_draws: [game.MAX_AGENTS]SkinDraw = undefined,
@@ -497,6 +501,13 @@ pub const Renderer = struct {
         r.skin_vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = rig.nverts * game.MAX_AGENTS * @sizeOf(mesh.Vertex), .label = "skin-verts" });
         std.log.info("character rig: {d} verts, {d} bones, {d} animations", .{ rig.nverts, rig.model.joints.len, rig.model.animations.len });
         r.rig = rig;
+        if (gltf.loadPropMesh(rig_arena.allocator(), assets.prop_sting)) |pm| {
+            r.vm_sting = .{
+                .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(pm.verts), .label = "prop-sting" }),
+                .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-sting-idx" }),
+                .count = @intCast(pm.indices.len),
+            };
+        } else |e| std.log.err("sting prop failed to load ({s})", .{@errorName(e)});
         if (rig.model.joints.len > character.MAX_BONES) return;
         for (assets.agent_glbs, 0..) |maybe, ai| {
             const bytes = maybe orelse continue;
@@ -886,6 +897,12 @@ pub const Renderer = struct {
                 r.applyVs(r.view_vp, Mat4.identity, .{ 1, 1, 1, 1 });
                 r.applyFs(0, 6, 1, 0.25);
                 sg.draw(0, r.dyn_view.count, 1);
+                if (r.vm_prop) |pm| {
+                    r.bindMesh(pm.vbuf, pm.ibuf, true);
+                    r.applyVs(r.view_vp, r.vm_frame, .{ 1, 1, 1, 1 });
+                    r.applyFs(0, 6, 1, 0.25);
+                    sg.draw(0, pm.count, 1);
+                }
             }
             sg.endPass();
         }
@@ -1157,7 +1174,10 @@ pub const Renderer = struct {
             .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
         const skin = a.skins[@intFromEnum(a.weapon())];
-        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent, skin);
+        // the default-skinned Sting has a sculpted model
+        r.vm_prop = if (skin == 0 and a.weapon() == .sting) r.vm_sting else null;
+        r.vm_frame = frame;
+        const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent, skin, r.vm_prop != null);
         r.muzzles[view.viewer.?] = muzzle;
         if (new_shot) {
             // the case leaves the port to the right, up and a little back

@@ -131,7 +131,7 @@ pub fn build(map: *const mapmod.Map) Level {
                 const e: f32 = 0.012;
                 b.box(V(lo.x - e, 0, lo.z - e), V(hi.x + e, 0.07, hi.z + e), gap, null, 0.5, .{ .bottom = false });
                 // coping: a graphite metal cap, chamfered, overhanging a touch
-                const cap: Surface = .{ .color = hex(0x2A2C30), .material = .painted, .roughness = 0.35, .metal = 0.75 };
+                const cap: Surface = .{ .color = hex(0x5E6065), .material = .painted, .roughness = 0.62, .metal = 0.2 };
                 const ch_ = V((hi.x - lo.x) * 0.5 + 0.06, 0.08, (hi.z - lo.z) * 0.5 + 0.06);
                 b.roundBox(V(ctr.x, mapmod.WALL_H - 0.08, ctr.z), ch_, 0.03, cap, 1);
             },
@@ -200,6 +200,10 @@ pub fn build(map: *const mapmod.Map) Level {
         }
     }
 
+    buildWallRhythm(&b);
+    buildFloorDetail(&b);
+    buildSiteInlays(&b);
+    buildSignage(&b);
     buildFacades(&b);
     buildGates(&b);
 
@@ -247,6 +251,174 @@ pub fn build(map: *const mapmod.Map) Level {
 
 /// A wall cell on the edge: walls all the way to the border in some
 /// direction, so the open side faces the map and the other faces nothing.
+/// Structure on every exposed wall face: a dark reveal groove at 3 m, and
+/// a shallow pilaster at every third cell edge (6 cm proud: inside the
+/// collision tolerance, so shots and players still meet the wall plane).
+fn buildWallRhythm(b: *Builder) void {
+    const pil: Surface = .{ .color = hex(0x9F9C96), .material = .cast, .roughness = 0.72 };
+    const groove: Surface = .{ .color = hex(0x303236), .material = .painted, .roughness = 0.7 };
+    const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+        const col: i32 = @intCast(cu);
+        const row: i32 = @intCast(ru);
+        if (!isWall(col, row)) continue;
+        for (dirs, 0..) |d, di| {
+            if (isWall(col + d[0], row + d[1])) continue;
+            // faces carrying a fixture (lamp slot, downpipe, service door:
+            // see the fixtures pass) keep a plain face
+            const hsel = hash(col * 7 + @as(i32, @intCast(di)), row * 13);
+            const fixture = hsel < 0.27;
+            const n = V(@floatFromInt(d[0]), 0, @floatFromInt(d[1]));
+            const tan = V(-n.z, 0, n.x);
+            const center = mapmod.cellMin(col, row).add(.{ .x = mapmod.CELL * 0.5, .z = mapmod.CELL * 0.5 });
+            const face = center.add(n.scale(mapmod.CELL * 0.5));
+            b.xf = m.Mat4.basis(tan, .up, n, face);
+            b.box(V(-1.0, 2.98, -0.004), V(1.0, 3.03, 0.003), groove, null, 0, .{});
+            // finish of this 3-cell block of wall, below the reveal
+            const along_c: i32 = if (d[0] != 0) row else col;
+            const across: i32 = if (d[0] != 0) col * 2 + d[0] else row * 2 + d[1];
+            const fsel = hash(@divFloor(along_c, 3) * 31 + across, across * 7 + 5);
+            const nch = charAt(col + d[0], row + d[1]);
+            const site_face = nch == 'A' or nch == 'B';
+            if (!fixture) {
+                if (site_face and fsel < 0.5) {
+                    // polished stone slabs, joints every cell
+                    const stone: Surface = .{ .color = hex(0x3B3C40), .material = .slab, .roughness = 0.3 };
+                    b.quad(.{ V(-0.995, 0.14, 0.002), V(0.995, 0.14, 0.002), V(0.995, 2.9, 0.002), V(-0.995, 2.9, 0.002) }, .{ .z = 1 }, stone, 0.5);
+                } else if (fsel < 0.3) {
+                    // ribbed graphite cladding with a sill
+                    const clad: Surface = .{ .color = hex(0x4A4E54), .material = .metal_ribbed, .roughness = 0.45, .metal = 0.35 };
+                    const sill: Surface = .{ .color = hex(0x26282C), .material = .painted, .roughness = 0.4, .metal = 0.6 };
+                    b.quad(.{ V(-1.0, 0.07, 0.002), V(1.0, 0.07, 0.002), V(1.0, 2.88, 0.002), V(-1.0, 2.88, 0.002) }, .{ .z = 1 }, clad, 0.5);
+                    b.box(V(-1.0, 2.88, 0), V(1.0, 2.93, 0.03), sill, null, 0, .{});
+                } else {
+                    // a darker base band
+                    const base: Surface = .{ .color = hex(0x77756F), .material = .cast, .roughness = 0.8 };
+                    b.quad(.{ V(-1.0, 0.07, 0.002), V(1.0, 0.07, 0.002), V(1.0, 1.0, 0.002), V(-1.0, 1.0, 0.002) }, .{ .z = 1 }, base, 0.5);
+                }
+            }
+            // pilasters where the cell index along the wall is a multiple of 3
+            const along: i32 = if (d[0] != 0) row else col;
+            if (@mod(along, 3) == 0 and !fixture) {
+                const cap: f32 = mapmod.WALL_H - 0.16;
+                b.box(V(-0.22, 0.07, 0), V(0.22, cap, 0.06), pil, null, 0, .{ .bottom = false });
+                b.box(V(-0.235, 2.95, 0), V(0.235, 3.06, 0.075), groove, null, 0, .{});
+            }
+            b.xf = m.Mat4.identity;
+        }
+    };
+}
+
+/// Floors: a band of dark stone along the foot of every wall, and drain
+/// grates now and then in the lanes.
+fn buildFloorDetail(b: *Builder) void {
+    const border: Surface = .{ .color = hex(0x5C5D61), .material = .slab, .roughness = 0.55 };
+    const steel: Surface = .{ .color = hex(0x55585E), .material = .painted, .roughness = 0.45, .metal = 0.6 };
+    const slot: Surface = .{ .color = hex(0x0E0F11), .material = .painted, .roughness = 0.9 };
+    const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+        const col: i32 = @intCast(cu);
+        const row: i32 = @intCast(ru);
+        if (isWall(col, row)) continue;
+        const ch = charAt(col, row);
+        const lo = mapmod.cellMin(col, row);
+        const hi = lo.add(.{ .x = mapmod.CELL, .z = mapmod.CELL });
+        const y: f32 = 0.003;
+        const w: f32 = 0.32;
+        for (dirs) |d| {
+            if (!isWall(col + d[0], row + d[1])) continue;
+            const q: [4]Vec3 = switch (d[0] * 10 + d[1]) {
+                10 => .{ V(hi.x - w, y, hi.z), V(hi.x, y, hi.z), V(hi.x, y, lo.z), V(hi.x - w, y, lo.z) },
+                -10 => .{ V(lo.x, y, hi.z), V(lo.x + w, y, hi.z), V(lo.x + w, y, lo.z), V(lo.x, y, lo.z) },
+                1 => .{ V(lo.x, y, hi.z), V(hi.x, y, hi.z), V(hi.x, y, hi.z - w), V(lo.x, y, hi.z - w) },
+                else => .{ V(lo.x, y, lo.z + w), V(hi.x, y, lo.z + w), V(hi.x, y, lo.z), V(lo.x, y, lo.z) },
+            };
+            b.quad(q, .up, border, 0.5);
+        }
+        // drains: on plain lane floor, away from walls, now and then
+        if (ch == '.' and hash(col * 5, row * 11) < 0.06) {
+            const c = lo.add(.{ .x = 1.0, .z = 1.0 });
+            b.box(V(c.x - 0.35, 0, c.z - 0.12), V(c.x + 0.35, 0.008, c.z + 0.12), steel, null, 0, .{ .bottom = false });
+            var x: f32 = -0.3;
+            while (x < 0.3) : (x += 0.06) {
+                b.box(V(c.x + x, 0.0081, c.z - 0.09), V(c.x + x + 0.025, 0.0085, c.z + 0.09), slot, null, 0, .{ .bottom = false, .sides = false });
+            }
+        }
+    };
+}
+
+/// Each site's centrepiece: an inlaid ring of the site's colour with
+/// tick marks, flush with the floor, at the middle of the site's cells.
+fn buildSiteInlays(b: *Builder) void {
+    for ([_]u8{ 'A', 'B' }) |site| {
+        var sum = V(0, 0, 0);
+        var n: f32 = 0;
+        for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+            if (charAt(@intCast(cu), @intCast(ru)) != site) continue;
+            sum = sum.add(mapmod.cellMin(@intCast(cu), @intCast(ru)).add(.{ .x = 1, .z = 1 }));
+            n += 1;
+        };
+        if (n == 0) continue;
+        const c = sum.scale(1 / n);
+        const accent = if (site == 'A') ACCENT_A else ACCENT_B;
+        const paint: Surface = .{ .color = .{ accent[0] * 0.6, accent[1] * 0.6, accent[2] * 0.6 }, .material = .painted, .roughness = 0.5 };
+        const steel: Surface = .{ .color = hex(0x2A2C30), .material = .painted, .roughness = 0.3, .metal = 0.85 };
+        const segs = 64;
+        for (0..segs) |i| {
+            const a0 = @as(f32, @floatFromInt(i)) / segs * std.math.tau;
+            const a1 = @as(f32, @floatFromInt(i + 1)) / segs * std.math.tau;
+            const ring = struct {
+                fn q(bb: *Builder, cc: Vec3, r0: f32, r1: f32, t0: f32, t1: f32, y: f32, sf: Surface) void {
+                    bb.quad(.{ V(cc.x + @cos(t0) * r0, y, cc.z + @sin(t0) * r0), V(cc.x + @cos(t0) * r1, y, cc.z + @sin(t0) * r1), V(cc.x + @cos(t1) * r1, y, cc.z + @sin(t1) * r1), V(cc.x + @cos(t1) * r0, y, cc.z + @sin(t1) * r0) }, .up, sf, 0);
+                }
+            }.q;
+            ring(b, c, 2.7, 2.78, a1, a0, 0.004, steel);
+            ring(b, c, 2.5, 2.66, a1, a0, 0.004, paint);
+            if (i % 8 == 0) ring(b, c, 2.1, 2.45, a0 + 0.02, a0 - 0.02, 0.004, paint);
+        }
+    }
+}
+
+/// Lane signs: flush graphite plates on wall faces at lane corners, with
+/// a lit chevron pointing along the wall towards the nearer site.
+fn buildSignage(b: *Builder) void {
+    const plate: Surface = .{ .color = hex(0x1C1E22), .material = .painted, .roughness = 0.35, .metal = 0.6 };
+    const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+        const col: i32 = @intCast(cu);
+        const row: i32 = @intCast(ru);
+        if (!isWall(col, row)) continue;
+        for (dirs) |d| {
+            const nc = col + d[0];
+            const nr = row + d[1];
+            if (isWall(nc, nr)) continue;
+            const ch = charAt(nc, nr);
+            if (ch != '.') continue;
+            if (hash(col * 17 + d[0], row * 29 + d[1]) > 0.09) continue;
+            const n = V(@floatFromInt(d[0]), 0, @floatFromInt(d[1]));
+            const tan = V(-n.z, 0, n.x);
+            const center = mapmod.cellMin(col, row).add(.{ .x = mapmod.CELL * 0.5, .z = mapmod.CELL * 0.5 });
+            const face = center.add(n.scale(mapmod.CELL * 0.5));
+            // nearer site by x: A lies west (x < 0), B east
+            const to_a = face.x < 0;
+            const accent = if (to_a) ACCENT_A else ACCENT_B;
+            const dir_x: f32 = if (to_a) -1 else 1;
+            var sgn: f32 = dir_x * tan.x;
+            if (sgn == 0) sgn = 1;
+            b.xf = m.Mat4.basis(tan, .up, n, face.add(.{ .y = 1.9 }));
+            b.box(V(-0.45, -0.22, 0), V(0.45, 0.22, 0.02), plate, null, 0, .{ .bottom = false });
+            // chevron: two slanted bars
+            const glow: Surface = .{ .color = accent, .material = .emissive };
+            const k = sgn;
+            b.quad(.{ V(k * 0.02, -0.12, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.06, 0.0, 0.021), V(k * -0.02, -0.12, 0.021) }, .{ .z = 1 }, glow, 0);
+            b.quad(.{ V(k * 0.06, 0.0, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.02, 0.12, 0.021), V(k * -0.02, 0.12, 0.021) }, .{ .z = 1 }, glow, 0);
+            // a site letter band: a short bar in the accent beside it
+            b.box(V(-k * 0.34, -0.03, 0.02), V(-k * 0.14, 0.03, 0.024), glow, null, 0, .{ .bottom = false });
+            b.xf = m.Mat4.identity;
+        }
+    };
+}
+
 fn isOuter(col: i32, row: i32) bool {
     if (!isWall(col, row)) return false;
     const dirs = [_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
@@ -287,6 +459,22 @@ fn buildFacades(b: *Builder) void {
         const hi = lo.add(.{ .x = mapmod.CELL, .z = mapmod.CELL });
         b.quad(.{ V(lo.x, h, hi.z), V(hi.x, h, hi.z), V(hi.x, h, lo.z), V(lo.x, h, lo.z) }, .up, roof, 0);
         const center = lo.add(.{ .x = mapmod.CELL * 0.5, .z = mapmod.CELL * 0.5 });
+        // rooftop silhouettes: condensers, plant rooms, masts
+        {
+            const r = hash(col * 13 + 3, row * 7 + 1);
+            const unit: Surface = .{ .color = hex(0x6E7176), .material = .painted, .roughness = 0.6, .metal = 0.3 };
+            const grille: Surface = .{ .color = hex(0x2A2C30), .material = .metal_ribbed, .roughness = 0.5, .metal = 0.5 };
+            if (r < 0.1) {
+                b.roundBox(center.add(.{ .y = h + 0.55 }), V(0.6, 0.55, 0.42), 0.04, unit, 1);
+                b.box(center.add(V(-0.45, h + 1.1, -0.3)), center.add(V(0.45, h + 1.13, 0.3)), grille, null, 0, .{ .bottom = false });
+            } else if (r < 0.15) {
+                b.box(center.add(V(-0.9, h, -0.9)), center.add(V(0.9, h + 2.4, 0.9)), conc, roof, 0, .{ .bottom = false });
+                b.box(center.add(V(-0.96, h + 2.4, -0.96)), center.add(V(0.96, h + 2.52, 0.96)), ledge, null, 0, .{ .bottom = false });
+            } else if (r < 0.17) {
+                b.cylinder(center.add(.{ .y = h }), 0.06, 6.5, ledge, 8);
+                b.box(center.add(V(-0.03, h + 6.5, -0.03)), center.add(V(0.03, h + 6.62, 0.03)), .{ .color = .{ 1.0, 0.25, 0.2 }, .material = .emissive }, null, 0, .{ .bottom = false });
+            }
+        }
         for (dirs) |d| {
             const nc = col + d[0];
             const nr = row + d[1];
@@ -391,35 +579,102 @@ fn buildGates(b: *Builder) void {
     }
 }
 
-/// Low cover: a precast concrete block, chamfered, on a dark plinth.
+/// Low cover: a precast barrier block. Chamfered body with a recessed
+/// waist band, two lifting pockets on the long sides, steel corner guards
+/// and a painted stripe in the side's accent on the face towards mid.
 fn buildCrate(b: *Builder, lo: Vec3, hi: Vec3, t: f32) void {
-    const concrete: Surface = .{ .color = mixc(hex(0x85837E), hex(0x918F89), t), .material = .cast, .roughness = 0.75 };
+    const concrete: Surface = .{ .color = mixc(hex(0x8E8B85), hex(0x9A9790), t), .material = .cast, .roughness = 0.75 };
+    const band: Surface = .{ .color = mixc(hex(0x6F6D69), hex(0x77746F), t), .material = .cast, .roughness = 0.8 };
     const plinth: Surface = .{ .color = hex(0x1E2023), .material = .painted, .roughness = 0.5, .metal = 0.4 };
+    const steel: Surface = .{ .color = hex(0x5A5E64), .material = .painted, .roughness = 0.35, .metal = 0.85 };
+    const dark: Surface = .{ .color = hex(0x141518), .material = .painted, .roughness = 0.7 };
     const c = lo.add(hi).scale(0.5);
     const h = hi.sub(lo).scale(0.5);
-    b.box(V(lo.x + 0.03, 0, lo.z + 0.03), V(hi.x - 0.03, 0.08, hi.z - 0.03), plinth, null, 0, .{ .bottom = false });
-    b.roundBox(V(c.x, (hi.y + 0.08) * 0.5, c.z), V(h.x, (hi.y - 0.08) * 0.5, h.z), 0.06, concrete, 1);
+    const top = hi.y;
+    b.box(V(lo.x + 0.04, 0, lo.z + 0.04), V(hi.x - 0.04, 0.07, hi.z - 0.04), plinth, null, 0, .{ .bottom = false });
+    // lower and upper courses, the waist band set back between them
+    const yb0: f32 = 0.07;
+    const ym0 = top * 0.46;
+    const ym1 = top * 0.56;
+    b.roundBox(V(c.x, (yb0 + ym0) * 0.5, c.z), V(h.x, (ym0 - yb0) * 0.5, h.z), 0.05, concrete, 1);
+    b.roundBox(V(c.x, (ym0 + ym1) * 0.5, c.z), V(h.x - 0.035, (ym1 - ym0) * 0.5 + 0.01, h.z - 0.035), 0.02, band, 1);
+    b.roundBox(V(c.x, (ym1 + top) * 0.5, c.z), V(h.x, (top - ym1) * 0.5, h.z), 0.06, concrete, 1);
+    // lifting pockets: dark recesses on the two long faces
+    const along_x = h.x >= h.z;
+    for ([_]f32{ -1, 1 }) |sd| for ([_]f32{ -0.5, 0.5 }) |u| {
+        if (along_x) {
+            const x = c.x + u * h.x;
+            const z = c.z + sd * (h.z + 0.002);
+            b.box(V(x - 0.09, top * 0.2, z - 0.004), V(x + 0.09, top * 0.3, z + 0.004), dark, null, 0, .{});
+        } else {
+            const z = c.z + u * h.z;
+            const x = c.x + sd * (h.x + 0.002);
+            b.box(V(x - 0.004, top * 0.2, z - 0.09), V(x + 0.004, top * 0.3, z + 0.09), dark, null, 0, .{});
+        }
+    };
+    // steel corner guards (thin L angles up the vertical edges)
+    for ([_]f32{ lo.x, hi.x }) |x| for ([_]f32{ lo.z, hi.z }) |z| {
+        const sx: f32 = if (x < c.x) 1 else -1;
+        const sz: f32 = if (z < c.z) 1 else -1;
+        b.box(V(@min(x - sx * 0.008, x + sx * 0.06), 0.1, @min(z - sz * 0.008, z + sz * 0.008)), V(@max(x - sx * 0.008, x + sx * 0.06), top - 0.06, @max(z - sz * 0.008, z + sz * 0.008)), steel, null, 0, .{});
+        b.box(V(@min(x - sx * 0.008, x + sx * 0.008), 0.1, @min(z - sz * 0.008, z + sz * 0.06)), V(@max(x - sx * 0.008, x + sx * 0.008), top - 0.06, @max(z - sz * 0.008, z + sz * 0.06)), steel, null, 0, .{});
+    };
+    // accent stripe across the upper course, on the face towards x = 0
+    const accent = if (c.x < 0) ACCENT_A else ACCENT_B;
+    const paint: Surface = .{ .color = .{ accent[0] * 0.75, accent[1] * 0.75, accent[2] * 0.75 }, .material = .painted, .roughness = 0.55 };
+    const fx = if (c.x < 0) hi.x + 0.003 else lo.x - 0.003;
+    b.box(V(fx - 0.002, top * 0.7, c.z - h.z * 0.7), V(fx + 0.002, top * 0.76, c.z + h.z * 0.7), paint, null, 0, .{});
 }
 
-/// Tall cover: a graphite pillar of ribbed metal panels with a band of
-/// the side's accent light near the top.
+/// Tall cover: a graphite equipment case. A pale bevelled frame holds
+/// inset panels with vent louvres; rubber bumpers on the corners, a strip
+/// of status lights, and a band of the side's accent near the top.
 fn buildContainer(b: *Builder, lo: Vec3, hi: Vec3, t: f32) void {
-    _ = t;
-    const panel: Surface = .{ .color = hex(0x34373C), .material = .metal_ribbed, .roughness = 0.4, .metal = 0.7 };
-    const edge: Surface = .{ .color = hex(0x1C1E21), .material = .painted, .roughness = 0.3, .metal = 0.8 };
+    const body: Surface = .{ .color = mixc(hex(0x60656C), hex(0x6A6F76), t), .material = .painted, .roughness = 0.55, .metal = 0.15 };
+    const inset: Surface = .{ .color = hex(0x44484E), .material = .metal_ribbed, .roughness = 0.5, .metal = 0.2 };
+    const frame: Surface = .{ .color = hex(0x9A9DA1), .material = .painted, .roughness = 0.4, .metal = 0.6 };
+    const rubber: Surface = .{ .color = hex(0x18191B), .material = .rubber, .roughness = 0.85 };
+    const louvre: Surface = .{ .color = hex(0x1A1C1F), .material = .painted, .roughness = 0.5, .metal = 0.5 };
     const c = lo.add(hi).scale(0.5);
     const h = hi.sub(lo).scale(0.5);
-    const i: f32 = 0.05;
-    b.box(lo.add(V(i, 0, i)), hi.sub(V(i, 0.0, i)), panel, edge, 0.5, .{ .bottom = false });
-    // chamfered corner posts
-    const f: f32 = 0.09;
+    const i: f32 = 0.04;
+    // plinth and body
+    b.box(V(lo.x + 0.02, 0, lo.z + 0.02), V(hi.x - 0.02, 0.1, hi.z - 0.02), rubber, null, 0, .{ .bottom = false });
+    b.roundBox(V(c.x, (0.1 + hi.y) * 0.5, c.z), V(h.x - i, (hi.y - 0.1) * 0.5, h.z - i), 0.035, body, 1);
+    // frame: top rim and mid rail on all sides
+    for ([_]f32{ hi.y - 0.06, 1.05, 0.16 }) |y| {
+        b.roundBox(V(c.x, y, c.z), V(h.x - i + 0.012, 0.035, h.z - i + 0.012), 0.012, frame, 1);
+    }
+    // inset panels with louvres on each face
+    const faces = [_][2]f32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    for (faces) |f| {
+        const n = V(f[0], 0, f[1]);
+        const tan = V(-f[1], 0, f[0]);
+        const half_w = (if (f[0] != 0) h.z else h.x) - i - 0.09;
+        const depth = (if (f[0] != 0) h.x else h.z) - i;
+        const face_c = c.add(n.scale(depth));
+        b.xf = m.Mat4.basis(tan, .up, n, V(face_c.x, 0, face_c.z));
+        // lower panel: louvres
+        b.box(V(-half_w, 0.26, -0.01), V(half_w, 0.95, 0.004), inset, null, 0, .{ .bottom = false });
+        var y: f32 = 0.34;
+        while (y < 0.9) : (y += 0.075) {
+            b.box(V(-half_w + 0.06, y, 0.004), V(half_w - 0.06, y + 0.03, 0.016), louvre, null, 0, .{});
+        }
+        // upper panel: plain, with a status-light strip
+        b.box(V(-half_w, 1.15, -0.01), V(half_w, hi.y - 0.2, 0.004), inset, null, 0, .{ .bottom = false });
+        b.box(V(-half_w + 0.05, hi.y - 0.33, 0.004), V(-half_w + 0.3, hi.y - 0.3, 0.012), .{ .color = .{ 0.55, 1.0, 0.6 }, .material = .emissive }, null, 0, .{});
+        b.xf = m.Mat4.identity;
+    }
+    // corner bumpers
+    const f: f32 = 0.075;
     for ([_]f32{ lo.x + f, hi.x - f }) |x| for ([_]f32{ lo.z + f, hi.z - f }) |z| {
-        b.roundBox(V(x, h.y, z), V(f, h.y, f), 0.03, edge, 1);
+        b.roundBox(V(x, 0.55, z), V(f, 0.45, f), 0.03, rubber, 1);
+        b.roundBox(V(x, hi.y - 0.45, z), V(f, 0.4, f), 0.03, rubber, 1);
     };
     // accent band
     const accent = if (c.x < 0) ACCENT_A else ACCENT_B;
-    const y = hi.y - 0.42;
-    b.box(V(lo.x + i - 0.006, y, lo.z + i - 0.006), V(hi.x - i + 0.006, y + 0.05, hi.z - i + 0.006), .{ .color = accent, .material = .emissive }, null, 0, .{ .bottom = false, .top = false });
+    const y = hi.y - 0.14;
+    b.box(V(lo.x + i - 0.006, y, lo.z + i - 0.006), V(hi.x - i + 0.006, y + 0.04, hi.z - i + 0.006), .{ .color = accent, .material = .emissive }, null, 0, .{ .bottom = false, .top = false });
 }
 
 // ---------------------------------------------------------------------------

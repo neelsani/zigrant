@@ -484,6 +484,7 @@ fn materialFor(name: []const u8) struct { id: u8, metal: f32 } {
     if (eq(u8, name, "metal")) return .{ .id = @intFromEnum(M.painted), .metal = 0.85 };
     if (eq(u8, name, "emissive")) return .{ .id = @intFromEnum(M.emissive), .metal = 0 };
     if (eq(u8, name, "team")) return .{ .id = mesh.TEAM_MATERIAL, .metal = 0 };
+    if (eq(u8, name, "hair")) return .{ .id = mesh.HAIR_MATERIAL, .metal = 0 };
     // eye, hair, leather: the plain painted path (glossiness from the paint)
     return .{ .id = @intFromEnum(M.painted), .metal = if (eq(u8, name, "leather")) 0.05 else 0 };
 }
@@ -503,13 +504,38 @@ pub fn loadAgentMesh(a: std.mem.Allocator, glb: []const u8) Error!AgentMesh {
     var indices: std.ArrayList(u32) = .empty;
     const meshes = Ctx.arr(root, "meshes");
     if (meshes.len == 0) return error.Unsupported;
+    // 16-bit positions: p = pos_center + q * pos_scale
+    var pc: [3]f32 = .{ 0, 0, 0 };
+    var ps: f32 = 1;
+    var quantised = false;
+    if (meshes[0].object.get("extras")) |ex| {
+        if (ex.object.get("pos_scale")) |sc| {
+            quantised = true;
+            ps = Ctx.num(sc);
+            if (ex.object.get("pos_center")) |cc| for (0..3) |k| {
+                pc[k] = Ctx.num(cc.array.items[k]);
+            };
+        }
+    }
     for (Ctx.arr(meshes[0], "primitives")) |prim| {
         const attrs = prim.object.get("attributes").?;
         const pos = try c.readFloats(@intCast(attrs.object.get("POSITION").?.integer));
+        if (quantised) for (pos, 0..) |*x, k| {
+            x.* = pc[k % 3] + x.* * ps;
+        };
         const nrm = try c.readFloats(@intCast(attrs.object.get("NORMAL").?.integer));
         const col = try c.readFloats(@intCast(attrs.object.get("COLOR_0").?.integer));
-        const jn = try c.readFloats(@intCast(attrs.object.get("JOINTS_0").?.integer));
-        const wt = try c.readFloats(@intCast(attrs.object.get("WEIGHTS_0").?.integer));
+        const n_attr = (try c.readFloats(@intCast(attrs.object.get("POSITION").?.integer))).len / 3;
+        const jn: []f32 = if (attrs.object.get("JOINTS_0")) |x| try c.readFloats(@intCast(x.integer)) else blk: {
+            const z = try a.alloc(f32, n_attr * 4);
+            @memset(z, 0);
+            break :blk z;
+        };
+        const wt: []f32 = if (attrs.object.get("WEIGHTS_0")) |x| try c.readFloats(@intCast(x.integer)) else blk: {
+            const z = try a.alloc(f32, n_attr * 4);
+            for (z, 0..) |*x, k| x.* = if (k % 4 == 0) 1 else 0;
+            break :blk z;
+        };
         const ao: ?[]f32 = if (attrs.object.get("_AO")) |x| try c.readFloats(@intCast(x.integer)) else null;
         const mi: usize = @intCast(Ctx.int(prim, "material", 0));
         const mname = if (mi < jmats.len) (if (jmats[mi].object.get("name")) |nm| nm.string else "") else "";
@@ -548,4 +574,17 @@ pub fn loadAgentMesh(a: std.mem.Allocator, glb: []const u8) Error!AgentMesh {
         for (idx) |v| try indices.append(a, base + @as(u32, @intFromFloat(v)));
     }
     return .{ .verts = verts.items, .indices = indices.items };
+}
+
+/// A static prop (no skin): the same format as agent meshes.
+pub const PropMesh = struct {
+    verts: []mesh.Vertex,
+    indices: []u32,
+};
+
+pub fn loadPropMesh(a: std.mem.Allocator, glb: []const u8) Error!PropMesh {
+    const am = try loadAgentMesh(a, glb);
+    const out = try a.alloc(mesh.Vertex, am.verts.len);
+    for (am.verts, out) |sv, *o| o.* = .{ .pos = sv.pos, .nrm = sv.nrm, .color = sv.color, .mat = sv.mat };
+    return .{ .verts = out, .indices = am.indices };
 }

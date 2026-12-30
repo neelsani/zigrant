@@ -91,6 +91,10 @@ const state = struct {
     var perf: bool = false;
     var debug_input: bool = false;
     var debug_lineup: bool = false;
+    /// ZIGRANT_DEBUG_AGENT=<agent>,<orbit deg>,<zoom 0..2>: one agent framed
+    var showcase: ?struct { agent: usize, orbit: f32, zoom: u8 } = null;
+    /// ZIGRANT_DEBUG_CAM=x,y,z,yaw,pitch (degrees): a fixed title camera
+    var debug_cam: ?[5]f32 = null;
     var sens_from_cli: bool = false;
     var debug_ads: bool = false;
     /// ZIGRANT_DEMO=<skin index>: autopilot footage for the README
@@ -431,6 +435,14 @@ export fn init() void {
     state.renderer_ready = true;
     state.title_world = game.Game.init(0, .normal);
     setupTitleLineup(&state.title_world);
+    if (state.showcase) |_| {
+        const a = &state.title_world.agents[0];
+        state.title_world.num_agents = 1;
+        a.pos = .{ .x = SHOW_X, .y = 0, .z = SHOW_Z };
+        a.yaw = std.math.pi;
+        a.pitch = -0.05;
+        a.crouch = 0;
+    }
 
     state.pass_action.colors[0] = .{
         .load_action = .CLEAR,
@@ -458,6 +470,8 @@ export fn init() void {
 }
 
 const TITLE_X: f32 = -24;
+const SHOW_X: f32 = -24;
+const SHOW_Z: f32 = -19;
 const TITLE_Z: f32 = -22;
 
 fn setupTitleLineup(g: *game.Game) void {
@@ -1196,8 +1210,23 @@ export fn frame() void {
     } else {
         // title backdrop: slow camera drift in front of an operator lineup
         const t = state.time;
-        const e = if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.4, .z = TITLE_Z + 4.4 } else Vec3{ .x = TITLE_X + @sin(t * 0.13) * 1.4, .y = 1.45 + @sin(t * 0.21) * 0.08, .z = TITLE_Z + 6.2 + @sin(t * 0.09) * 0.4 };
-        const to = (if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.1, .z = TITLE_Z } else Vec3{ .x = TITLE_X - 0.9, .y = 1.15, .z = TITLE_Z }).sub(e).norm();
+        var e = if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.4, .z = TITLE_Z + 4.4 } else Vec3{ .x = TITLE_X + @sin(t * 0.13) * 1.4, .y = 1.45 + @sin(t * 0.21) * 0.08, .z = TITLE_Z + 6.2 + @sin(t * 0.09) * 0.4 };
+        var to = (if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.1, .z = TITLE_Z } else Vec3{ .x = TITLE_X - 0.9, .y = 1.15, .z = TITLE_Z }).sub(e).norm();
+        if (state.debug_cam) |dc| {
+            e = .{ .x = dc[0], .y = dc[1], .z = dc[2] };
+            const yw = dc[3] * std.math.pi / 180.0;
+            const pt = dc[4] * std.math.pi / 180.0;
+            to = (Vec3{ .x = @sin(yw) * @cos(pt), .y = @sin(pt), .z = -@cos(yw) * @cos(pt) }).norm();
+        }
+        if (state.showcase) |sc| {
+            // the agent faces +z (yaw pi); orbit around it
+            const dist: f32 = switch (sc.zoom) { 0 => 3.3, 1 => 1.6, else => 0.62 };
+            const h: f32 = switch (sc.zoom) { 0 => 1.0, 1 => 1.35, else => 1.68 };
+            const ang = sc.orbit * std.math.pi / 180.0;
+            const target: Vec3 = .{ .x = SHOW_X, .y = h, .z = SHOW_Z };
+            e = target.add(.{ .x = @sin(ang) * dist, .y = 0.05 * dist, .z = @cos(ang) * dist });
+            to = target.sub(e).norm();
+        }
         view = .{
             .eye = e,
             .yaw = m.yawFromDir(to),
@@ -1217,7 +1246,7 @@ export fn frame() void {
         audio.play(if (t.shell) .tink_shell else .tink, sp.gain * t.loud * 0.45, sp.pan);
     }
     // record all sokol-gl / debugtext geometry before any pass
-    if (!(state.debug_lineup and !have_view)) hud.draw(world, ui, &hud_view, dt);
+    if (!((state.debug_lineup or state.showcase != null or state.debug_cam != null) and !have_view)) hud.draw(world, ui, &hud_view, dt);
     state.r.render(world, view, dt);
     sgl.drawLayer(1);
     sdtx.draw();
@@ -1411,6 +1440,20 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_DEBUG_LINEUP")) |v| {
         state.debug_lineup = true;
         render.agent_design_offset = std.fmt.parseInt(usize, std.mem.span(v), 10) catch 0;
+    }
+    if (getenv("ZIGRANT_DEBUG_CAM")) |v| {
+        var it = std.mem.splitScalar(u8, std.mem.span(v), ',');
+        var dc: [5]f32 = .{ 0, 1.6, 0, 0, 0 };
+        for (&dc) |*x| x.* = std.fmt.parseFloat(f32, it.next() orelse break) catch x.*;
+        state.debug_cam = dc;
+    }
+    if (getenv("ZIGRANT_DEBUG_AGENT")) |v| {
+        var it = std.mem.splitScalar(u8, std.mem.span(v), ',');
+        const ai = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+        const orbit = std.fmt.parseFloat(f32, it.next() orelse "0") catch 0;
+        const zoom = std.fmt.parseInt(u8, it.next() orelse "0", 10) catch 0;
+        state.showcase = .{ .agent = ai, .orbit = orbit, .zoom = zoom };
+        render.agent_design_offset = ai;
     }
     if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {

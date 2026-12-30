@@ -128,6 +128,82 @@ def cavity(fn, p, n, hh=0.004):
     return ((fn(p - n * hh) + hh) + (hh - fn(p + n * hh))).astype(F) / hh * 0.5
 
 
+def cut_layers(agent, V, Fc):
+    """Split the mesh along layer boundaries. Returns positions, the layer
+    of each vertex and faces (vertices are duplicated along the cuts, one
+    per layer)."""
+    D = np.stack([L.node(V) for L in agent.layers], 1)
+    lab = np.argmin(D, axis=1)
+    out_pos, out_lab, faces = [], [], []
+    index = {}
+
+    def vert(key, pos, layer):
+        kk = (key, layer)
+        i = index.get(kk)
+        if i is None:
+            i = len(out_pos)
+            index[kk] = i
+            out_pos.append(pos)
+            out_lab.append(layer)
+        return i
+
+    tl = lab[Fc]
+    mixed = ~((tl[:, 0] == tl[:, 1]) & (tl[:, 1] == tl[:, 2]))
+    # uniform triangles: keep
+    for t in np.nonzero(~mixed)[0]:
+        f = Fc[t]
+        L = int(tl[t, 0])
+        faces.append([vert(("v", int(f[0])), V[f[0]], L), vert(("v", int(f[1])), V[f[1]], L), vert(("v", int(f[2])), V[f[2]], L)])
+    n_tc = 0
+    for t in np.nonzero(mixed)[0]:
+        f = [int(x) for x in Fc[t]]
+        present = sorted(set(int(x) for x in tl[t]))
+        for X in present:
+            # polygon: (key, pos, d-row restricted to the present layers)
+            poly = [(("v", i), V[i], D[i, present]) for i in f]
+            xi = present.index(X)
+            for Y in present:
+                if Y == X:
+                    continue
+                yi = present.index(Y)
+                pair = (min(X, Y), max(X, Y))
+                new = []
+                for k in range(len(poly)):
+                    ka, pa, da = poly[k]
+                    kb, pb, db = poly[(k + 1) % len(poly)]
+                    ga = da[xi] - da[yi]
+                    gb = db[xi] - db[yi]
+                    if ga <= 0:
+                        new.append(poly[k])
+                    if (ga <= 0) != (gb <= 0):
+                        u = ga / (ga - gb)
+                        if ka[0] == "v" and kb[0] == "v":
+                            key = ("e", min(ka[1], kb[1]), max(ka[1], kb[1]), pair)
+                            # interpolate from the lower index so both sides agree
+                            if ka[1] > kb[1]:
+                                pa2, pb2, da2, db2, u2 = pb, pa, db, da, 1 - u
+                            else:
+                                pa2, pb2, da2, db2, u2 = pa, pb, da, db, u
+                            pos = pa2 + (pb2 - pa2) * u2
+                            dd = da2 + (db2 - da2) * u2
+                        else:
+                            n_tc += 1
+                            key = ("t", int(t), n_tc)
+                            pos = pa + (pb - pa) * u
+                            dd = da + (db - da) * u
+                        new.append((key, pos, dd))
+                poly = new
+                if len(poly) < 3:
+                    break
+            if len(poly) < 3:
+                continue
+            ids = [vert(k, pos, X) for k, pos, _ in poly]
+            for k in range(1, len(ids) - 1):
+                if ids[0] != ids[k] and ids[k] != ids[k + 1] and ids[0] != ids[k + 1]:
+                    faces.append([ids[0], ids[k], ids[k + 1]])
+    return np.array(out_pos, F), np.array(out_lab), np.array(faces, np.int64)
+
+
 def build_agent(agent, mann_path, out_path):
     t0 = time.time()
     j, b = glb.read(mann_path)
@@ -170,25 +246,10 @@ def build_agent(agent, mann_path, out_path):
     V = np.concatenate(allV)
     Fc = np.concatenate(allF)
 
-    # ---- material per triangle, split shared vertices at borders
-    cent = V[Fc].mean(axis=1)
-    tri_layer = agent.classify(cent)
-    key = {}
-    nV, nL, nF = [], [], np.zeros_like(Fc)
-    for t in range(len(Fc)):
-        L = tri_layer[t]
-        for k in range(3):
-            vi = Fc[t, k]
-            kk = (vi, L)
-            if kk not in key:
-                key[kk] = len(nV)
-                nV.append(vi)
-                nL.append(L)
-            nF[t, k] = key[kk]
-    src = np.array(nV)
-    P = V[src]
-    VL = np.array(nL)
-    Fc = nF
+    # ---- layers: cut triangles exactly where one layer takes over from the
+    # next (the zero set of d_A - d_B), so colour edges are clean lines
+    # instead of a staircase of triangles
+    P, VL, Fc = cut_layers(agent, V, Fc)
 
     # ---- normals, occlusion
     N = gradient(agent.field, P)
@@ -230,6 +291,11 @@ def build_agent(agent, mann_path, out_path):
     print(f"  {agent.name}: {len(P)} verts, {len(Fc)} tris, {time.time() - t0:.0f} s -> {out_path}", flush=True)
 
 
+# positions are stored as normalized int16: p = POS_C + q * POS_S
+POS_C = np.array([0.0, 0.95, 0.0], F)
+POS_S = 1.0
+
+
 def write(j0, path, P, N, COL, ROUGH, J4, W4, Fc, VL, layers, AO=None):
     # mesh only: joint indices refer to the mannequin's skin, whose
     # skeleton and animations the game already has
@@ -263,7 +329,8 @@ def write(j0, path, P, N, COL, ROUGH, J4, W4, Fc, VL, layers, AO=None):
         idx = remap[Fc[tsel]].astype(np.uint16 if vsel.sum() < 65536 else np.uint32)
         col = np.concatenate([np.clip(COL[vsel], 0, 1), np.clip(ROUGH[vsel], 0, 1)[:, None]], 1)
         attrs = {
-            "POSITION": add(P[vsel].astype(F), 5126, "VEC3", target=34962, minmax=True),
+            # 16-bit positions over a fixed box (0.03 mm steps): see POS_BOX
+            "POSITION": add(np.round((P[vsel] - POS_C) / POS_S * 32767).clip(-32767, 32767).astype(np.int16), 5122, "VEC3", True, 34962),
             "NORMAL": add(np.round(N[vsel] * 127).astype(np.int8).repeat(1, 0).reshape(-1, 3), 5120, "VEC3", True, 34962),
             "COLOR_0": add(np.round(col * 255).astype(np.uint8), 5121, "VEC4", True, 34962),
             "JOINTS_0": add(J4[vsel].astype(np.uint8), 5121, "VEC4", target=34962),
@@ -274,7 +341,7 @@ def write(j0, path, P, N, COL, ROUGH, J4, W4, Fc, VL, layers, AO=None):
         ia = add(idx.reshape(-1), 5123 if idx.dtype == np.uint16 else 5125, "SCALAR", target=34963)
         prims.append({"attributes": attrs, "indices": ia, "material": len(prims)})
     j["materials"] = [{"name": mname} for mname in mats]
-    j["meshes"] = [{"name": "Agent", "primitives": prims}]
+    j["meshes"] = [{"name": "Agent", "primitives": prims, "extras": {"pos_center": POS_C.tolist(), "pos_scale": POS_S}}]
     j["accessors"] = accs
     j["bufferViews"] = views
     glb.write(path, j, chunks)

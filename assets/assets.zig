@@ -1,6 +1,9 @@
 //! Embedded game assets. See CREDITS.md for sources and licenses.
 pub const mannequin_glb = @embedFile("characters/mannequin.glb");
 
+/// Sculpted first-person props (tools/agentgen/props.py): gun and hands in gun space.
+pub const prop_sting = @embedFile("props/sting.glb");
+
 /// Sculpted agents (tools/agentgen), in roster order; null where an agent
 /// has not been generated yet (it falls back to the mannequin and gear).
 pub const agent_glbs = [_]?[]const u8{

@@ -139,43 +139,46 @@ class Head:
         self.f = f
         jw = f["jaw"] * (0.92 if female else 1.0)
         cy = 1.705  # mid face
-        self.eye_c = {s: v(s * 0.0325, 1.714, 0.079) for s in (-1, 1)}
-        self.eye_r = 0.0128 * f["eye"]
+        self.eye_c = {s: v(s * 0.032, 1.713, 0.077) for s in (-1, 1)}
+        self.eye_r = 0.0152 * f["eye"]
+        es = self.eye_r / 0.0141
         skull = Ellipsoid(v(0, 1.735, -0.01), (0.084, 0.092, 0.1))
         face = Union([
-            Ellipsoid(v(0, 1.675, 0.028), (0.064 * jw, 0.064, 0.074)),  # mid face
-            Ellipsoid(v(0, 1.634, 0.052), (0.04 * jw, 0.036, 0.048)),  # jaw front
-            *(Capsule(v(s * 0.058 * jw, 1.668, -0.012), v(s * 0.017 * jw, 1.611, 0.072), 0.014 * jw) for s in (-1, 1)),  # jawline
-            Sphere(v(0, 1.611, 0.08 * f["chin"]), 0.019 * f["chin"]),  # chin
-            *(Ellipsoid(v(s * 0.05, 1.697, 0.063), (0.024 * f["cheek"], 0.016, 0.022)) for s in (-1, 1)),  # cheekbones
-            Capsule(v(-0.044, 1.732, 0.084), v(0.044, 1.732, 0.084), 0.015 * f["brow"]),  # brow ridge
+            Ellipsoid(v(0, 1.675, 0.026), (0.057 * jw, 0.064, 0.074)),  # mid face
+            Ellipsoid(v(0, 1.638, 0.052), (0.04 * jw, 0.034, 0.048)),  # jaw front
+            *(Capsule(v(s * 0.059 * jw, 1.672, -0.016), v(s * 0.054 * jw, 1.638, 0.004), 0.013 * jw) for s in (-1, 1)),  # jaw angle
+            *(Capsule(v(s * 0.054 * jw, 1.64, 0.004), v(s * 0.018 * jw, 1.615, 0.072), 0.0125 * jw) for s in (-1, 1)),  # jawline
+            Sphere(v(0, 1.616, 0.079 * f["chin"]), 0.019 * f["chin"]),  # chin
+            *(Ellipsoid(v(s * 0.052, 1.699, 0.058), (0.022 * f["cheek"], 0.013, 0.022), rot_xyz(0, 0, s * 0.25)) for s in (-1, 1)),  # cheekbones
+            Capsule(v(-0.042, 1.734, 0.084), v(0.042, 1.734, 0.084), 0.0145 * f["brow"]),  # brow ridge
+            Capsule(v(0, 1.728, 0.093), v(0, 1.705, 0.097), 0.0072),  # nose bridge
             Ellipsoid(v(0, 1.75, 0.07), (0.07, 0.035, 0.035)),  # forehead
-            *(Ellipsoid(v(s * 0.043, 1.664, 0.056), (0.027, 0.026, 0.031)) for s in (-1, 1)),  # cheeks (soft, young)
+            *(Ellipsoid(v(s * 0.035, 1.668, 0.058), (0.021, 0.023, 0.028)) for s in (-1, 1)),  # cheeks (soft, young)
             *(Ellipsoid(v(s * 0.027, 1.648, 0.081), (0.012, 0.013, 0.013)) for s in (-1, 1)),  # mouth corners
         ], 0.02)
         head = Union([skull, face], 0.03)
         # eye sockets
         for s in (-1, 1):
-            head = Sub(head, Ellipsoid(self.eye_c[s] + v(0, 0.001, 0.016), (0.022 * f["eye"], 0.0145 * f["eye"], 0.016)), 0.008)
+            head = Sub(head, Ellipsoid(self.eye_c[s] + v(0, 0.001, 0.0185), (0.0225 * es, 0.0152 * es, 0.0155)), 0.007)
         # nose
         nl = f["nose"]
         nose = Union([
-            Cone(v(0, 1.722, 0.093), v(0, 1.68, 0.103 + 0.016 * nl), 0.0075, 0.0105),
-            Sphere(v(0, 1.677, 0.1 + 0.017 * nl), 0.0115),
-            *(Sphere(v(s * 0.0125, 1.672, 0.098 + 0.008 * nl), 0.0085) for s in (-1, 1)),  # alae
+            Cone(v(0, 1.722, 0.094), v(0, 1.684, 0.104 + 0.014 * nl), 0.0058, 0.0082),
+            Sphere(v(0, 1.681, 0.1015 + 0.015 * nl), 0.009),
+            *(Sphere(v(s * 0.0108, 1.676, 0.0985 + 0.007 * nl), 0.0068) for s in (-1, 1)),  # alae
         ], 0.008)
-        nose = Sub(nose, Union([Sphere(v(s * 0.0072, 1.666, 0.104 + 0.01 * nl), 0.0035) for s in (-1, 1)]), 0.002)
+        nose = Sub(nose, Union([Sphere(v(s * 0.0068, 1.6705, 0.104 + 0.009 * nl), 0.0032) for s in (-1, 1)]), 0.002)
         head = Union([head, nose], 0.006)
         # lips
-        lw = 0.021 * f["lips"]
+        lw = 0.0195 * f["lips"]
         lips = Union([
-            Ellipsoid(v(0, 1.6465, 0.097), (lw, 0.0062 if not female else 0.0072, 0.011)),
-            *(Ellipsoid(v(s * lw * 0.38, 1.6475, 0.0985), (lw * 0.5, 0.0058, 0.0105)) for s in (-1, 1)),  # cupid's bow
-            Ellipsoid(v(0, 1.636, 0.095), (lw * 0.85, 0.0075 if not female else 0.0088, 0.0115)),
-            Cone(v(0, 1.665, 0.102), v(0, 1.652, 0.104), 0.004, 0.005),  # philtrum
+            Ellipsoid(v(0, 1.6495, 0.097), (lw, 0.0066 if not female else 0.0076, 0.011)),
+            *(Ellipsoid(v(s * lw * 0.38, 1.6505, 0.0985), (lw * 0.5, 0.006, 0.0105)) for s in (-1, 1)),  # cupid's bow
+            Ellipsoid(v(0, 1.639, 0.095), (lw * 0.85, 0.008 if not female else 0.0092, 0.0115)),
+            Cone(v(0, 1.665, 0.102), v(0, 1.655, 0.104), 0.004, 0.005),  # philtrum
         ], 0.006)
         head = Union([head, lips], 0.006)
-        head = Sub(head, Capsule(v(-lw * 1.05, 1.642, 0.106), v(lw * 1.05, 1.642, 0.106), 0.0016), 0.0012)  # mouth line
+        head = Sub(head, Capsule(v(-lw * 1.05, 1.645, 0.106), v(lw * 1.05, 1.645, 0.106), 0.0016), 0.0012)  # mouth line
         # ears
         for s in (-1, 1):
             ear = Ellipsoid(v(s * 0.08, 1.706, -0.008), (0.009, 0.026, 0.016), rot_xyz(0, s * 0.3, 0))
@@ -187,8 +190,10 @@ class Head:
         lids = []
         for s in (-1, 1):
             c = self.eye_c[s]
-            upper = Inter([Sphere(c, self.eye_r + 0.0018), Plane(v(0, -1, 0), -(c[1] + 0.0035))], 0.002)
-            lower = Inter([Sphere(c, self.eye_r + 0.0012), Plane(v(0, 1, 0), c[1] - 0.0085)], 0.002)
+            upper = Inter([Sphere(c, self.eye_r + 0.0022), Plane(v(0, -1, 0), -(c[1] + 0.0042 * f["eye"]))], 0.002)
+            fold = Inter([Sphere(c + v(0, 0.002, -0.001), self.eye_r + 0.0034), Plane(v(0, -1, 0), -(c[1] + 0.0092 * f["eye"]))], 0.003)
+            lower = Inter([Sphere(c, self.eye_r + 0.0013), Plane(v(0, 1, 0), c[1] - 0.0093 * f["eye"])], 0.002)
+            lids += [fold]
             lids += [upper, lower]
         self.lids = Union(lids, 0)
         self.skin = Union([self.skin, self.lids], 0.002)

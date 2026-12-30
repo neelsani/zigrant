@@ -6,7 +6,7 @@ way the game's own palettes are written.
 import numpy as np
 from anatomy import joints, Body, Head
 from build import Agent, Layer, smoothstep
-from sdf import (F, v, Sphere, Ellipsoid, Capsule, Cone, Box, Torus, Union, Sub, Inter, Plane,
+from sdf import (Node, F, v, Sphere, Ellipsoid, Capsule, Cone, Box, Torus, Union, Sub, Inter, Plane,
                  Offset, Displace, Fn, fbm, vnoise, rot_xyz, bezier_tube)
 
 
@@ -29,18 +29,19 @@ def painter(base, rough=0.8, var=0.08, scale=30.0, grad=0.1, dirt=0.25, wear=0.0
         c = np.tile(base, (len(P), 1))
         c *= (1 - var + 2 * var * fbm(P * scale))[:, None]
         c *= (1 - grad + grad * 2 * smoothstep(-0.6, 0.8, N[:, 1]))[:, None]
-        c *= (1 - dirt * smoothstep(0.05, 0.6, CAV))[:, None]
+        c *= (1 - 0.5 * dirt * smoothstep(0.05, 0.6, CAV))[:, None]
         if wear:
-            w = smoothstep(0.08, 0.5, -CAV) * wear * (0.6 + 0.8 * vnoise(P * 140))
+            w = smoothstep(0.08, 0.5, -CAV) * wear * (0.6 + 0.8 * vnoise(P * 30))
             c = c * (1 - w[:, None]) + wear_col * w[:, None]
         for n, o in seams:
             n = np.asarray(n, F) / np.linalg.norm(n)
             dd = np.abs(P @ n - o)
-            line = 1 - smoothstep(0.0008, 0.0022, dd)
-            c *= (1 - line * seam_dark)[:, None]
+            # a soft seam shadow (fine stitching would alias on this mesh)
+            line = 1 - smoothstep(0.0, 0.0055, dd)
+            c *= (1 - line * seam_dark * 0.55)[:, None]
             if stitch:
-                st = (1 - smoothstep(0.0025, 0.0035, np.abs(dd - 0.0045))) * (np.sin((P @ np.cross(n, [0, 0, 1]) + P[:, 2]) * 900) > 0.2)
-                c = c * (1 - st[:, None] * 0.5) + st[:, None] * base * 1.6 * 0.5
+                st = (1 - smoothstep(0.0, 0.003, np.abs(dd - 0.009)))
+                c = c * (1 - st[:, None] * 0.25) + st[:, None] * base * 1.35 * 0.25
         if extra is not None:
             c = extra(P, N, c)
         c *= (0.55 + 0.45 * AO)[:, None]
@@ -65,10 +66,10 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
     def brow_dist(P):
         d = np.full(len(P), 1.0, F)
         for s in (-1, 1):
-            a = np.array([s * 0.014, 1.735, 0.101], F)
+            a = np.array([s * 0.017, 1.735, 0.1], F)
             b = np.array([s * 0.05, 1.738, 0.092], F)
             c = np.array([s * 0.061, 1.733, 0.082], F)
-            for p0, p1, r0, r1 in ((a, b, 0.0055, 0.0045), (b, c, 0.0045, 0.0025)):
+            for p0, p1, r0, r1 in ((a, b, 0.0068, 0.0058), (b, c, 0.0058, 0.003)):
                 pa = P - p0
                 ba = p1 - p0
                 h = np.clip(pa @ ba / (ba @ ba), 0, 1)
@@ -77,7 +78,7 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
 
     def paint(P, N, AO, CAV):
         c = np.tile(tone, (len(P), 1))
-        c *= (0.96 + 0.08 * fbm(P * 120))[:, None]
+        c *= (0.97 + 0.06 * fbm(P * 40))[:, None]
         # warmth: cheeks, nose, ears, knuckles redder
         red = np.zeros(len(P), F)
         for cc, rr in (((0.045, 1.675, 0.075), 0.028), ((-0.045, 1.675, 0.075), 0.028), ((0, 1.68, 0.11), 0.018),
@@ -88,8 +89,8 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
         cr = smoothstep(0.05, 0.7, CAV)
         c = c * (1 - 0.3 * cr[:, None]) + c * np.array([0.9, 0.55, 0.5], F) * 0.3 * cr[:, None]
         # lips
-        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6465, 0.098], F)) / np.array([0.023, 0.0085, 0.02], F), axis=1),
-                        np.linalg.norm((P - np.array([0, 1.636, 0.096], F)) / np.array([0.02, 0.0105, 0.02], F), axis=1))
+        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6495, 0.098], F)) / np.array([0.023, 0.0089, 0.02], F), axis=1),
+                        np.linalg.norm((P - np.array([0, 1.639, 0.096], F)) / np.array([0.02, 0.011, 0.02], F), axis=1))
         lw = 1 - smoothstep(0.85, 1.15, dl)
         c = c * (1 - lw[:, None]) + lip * (0.9 + 0.1 * AO)[:, None] * lw[:, None]
         # brows
@@ -108,7 +109,7 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
             sw = np.clip(jaw + mus, 0, 1) * stubble * (0.7 + 0.3 * vnoise(P * 900))
             c = c * (1 - sw[:, None] * 0.55) + brow_col * sw[:, None] * 0.55
         if freckles:
-            fz = (1 - smoothstep(0.0, 0.035, np.linalg.norm(P - np.array([0, 1.69, 0.095], F), axis=1) - 0.015)) * (vnoise(P * 700) > 0.78)
+            fz = (1 - smoothstep(0.0, 0.035, np.linalg.norm(P - np.array([0, 1.69, 0.095], F), axis=1) - 0.015)) * smoothstep(0.6, 0.8, vnoise(P * 260))
             c *= (1 - fz * freckles)[:, None]
         c *= (0.6 + 0.4 * AO)[:, None]
         return np.clip(c, 0, 1), np.full(len(P), 0.55, F) - 0.15 * lw
@@ -164,7 +165,7 @@ def folds(amp, freq=60.0, warp=8.0):
     """Soft cloth folds: a warped ripple plus noise."""
     def f(p):
         w = fbm(p * warp)
-        return amp * (np.sin(p[:, 0] * freq * 0.7 + p[:, 1] * freq + w * 6) * 0.6 + (fbm(p * freq * 0.5) - 0.5) * 1.2)
+        return amp * (np.sin(p[:, 0] * freq * 0.7 + p[:, 1] * freq + w * 6) * 0.6 + (fbm(p * freq * 0.25) - 0.5) * 0.5)
     return f
 
 
@@ -193,7 +194,7 @@ def jacket(body, t=0.012, hem=0.98, cuff_x=0.69, loose=0.0, fold=0.0016):
     disp = [folds(fold)]
     for s, L in ((1, "L"), (-1, "R")):
         disp.append(wrinkle_at(J["forearm." + L], (1, 0, 0), 0.06, 0.0022, 260))
-    disp.append(wrinkle_at(v(0, 1.05, 0), (0, 1, 0), 0.08, 0.0015, 220))
+    disp.append(wrinkle_at(v(0, 1.05, 0), (0, 1, 0), 0.06, 0.0008, 160))
     return Displace(shell, lambda p: sum(f(p) for f in disp))
 
 
@@ -325,6 +326,62 @@ def swept(roots, flow, length, r0=0.016, r1=0.004, lift=0.35, sink=0.006, jitter
     return Union(out, k)
 
 
+def lock(a, m, e, n, w0, w1=0.0012, thick=0.45, segs=6):
+    """One sculpted lock of hair: a flattened ribbon along a quadratic
+    Bezier (a -> m -> e), wide across the scalp, thin along its normal `n`,
+    tapering to a sharp tip."""
+    pts = [(1 - t) ** 2 * a + 2 * (1 - t) * t * m + t * t * e for t in np.linspace(0, 1, segs + 1)]
+    parts = []
+    for i in range(segs):
+        p0, p1 = pts[i], pts[i + 1]
+        d = p1 - p0
+        ln = np.linalg.norm(d)
+        d = d / (ln + 1e-9)
+        sd = np.cross(n, d)
+        sd /= np.linalg.norm(sd) + 1e-9
+        td = np.cross(d, sd)
+        t = (i + 0.5) / segs
+        w = w0 + (w1 - w0) * t ** 1.4
+        rot = np.stack([sd, td, d], 1).astype(F)
+        parts.append(Ellipsoid((p0 + p1) / 2, (w, max(w * thick, 0.0009), ln * 0.75 + w * 0.3), rot))
+    return Union(parts, 0.002)
+
+
+def locks(roots, flow, length, w0=0.017, lift=0.2, sink=0.006, jitter=0.2, seed=0, k=0.008, thick=0.45, curl=0.0):
+    """Stylised hair: flattened locks that leave the scalp along `flow(p)`,
+    lifted by `lift`, ending in sharp tips (`curl` bends the tip back
+    towards the scalp)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i, p0 in enumerate(roots):
+        n = scalp_normal(p0)
+        f = np.asarray(flow(p0), F)
+        f = f - n * (f @ n)
+        f /= np.linalg.norm(f) + 1e-9
+        f = f + rng.normal(0, jitter, 3).astype(F) * 0.5
+        f = f - n * (f @ n)
+        f /= np.linalg.norm(f)
+        L = (length[i] if hasattr(length, "__len__") else length) * rng.uniform(0.85, 1.15)
+        a = p0 - n * sink
+        m = p0 + f * L * 0.5 + n * (L * lift * 0.7 + 0.005)
+        e = p0 + f * L + n * (L * lift * (1 - curl) - 0.006 - curl * 0.01)
+        out.append(lock(a, m, e, n, w0 * rng.uniform(0.8, 1.25), thick=thick))
+    return Union(out, k)
+
+
+def hair_mass(front=1.775, back=1.63, t=0.012, side=1.69, top=0.0):
+    """The solid volume of a haircut (locks are sculpted into its surface)."""
+    skull = Ellipsoid(SKULL_C + v(0, top * 0.5, 0), SKULL_R + np.array([t, t + top, t], F))
+
+    def line(p):
+        z = p[:, 2]
+        x = np.abs(p[:, 0])
+        y_line = np.where(z > 0.03, front - (z - 0.03) * 0.2, np.where(z > -0.04, side + (z + 0.04) / 0.07 * (front - side), back))
+        y_line = np.where((z > -0.04) & (x > 0.06) & (z < 0.03), side, y_line)
+        return (y_line - p[:, 1]).astype(F)
+    return Inter([skull, Fn(line)], 0.01)
+
+
 def scalp_points(n, y_min, z_min=-1.0, z_max=1.0, seed=0, y_top=1.83):
     """Points on the scalp ellipsoid (for hair roots)."""
     rng = np.random.default_rng(seed)
@@ -365,7 +422,7 @@ def blend_auto(bones, amount):
 # ---------------------------------------------------------------------------
 # regions: fine grids for head and hands
 
-def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.006):
+def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.0045):
     r = [(np.array([-0.13, head_y, -0.15], F), np.array([0.13, 1.88, 0.15], F), 0.0017, 26000)]
     if hands:
         for s, L in ((1, "L"), (-1, "R")):
@@ -373,7 +430,7 @@ def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.006):
             lo = np.array([min(wr[0] - s * 0.04, wr[0] + s * 0.24), wr[1] - 0.06, wr[2] - 0.075], F)
             hi = np.array([max(wr[0] - s * 0.04, wr[0] + s * 0.24), wr[1] + 0.05, wr[2] + 0.09], F)
             r.append((lo, hi, 0.0022, 5000))
-    r.append((None, None, base_h, 30000))
+    r.append((None, None, base_h, 46000))
     return r
 
 
@@ -383,23 +440,28 @@ def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.006):
 def kestrel(J):
     body = Body(J, 1.0)
     head = Head(dict(jaw=1.02, chin=1.05, nose=1.05, brow=1.1, eye=0.98))
-    orange, dark, cream = 0xD9662A, 0x24262C, 0xE8E2D6
+    orange, dark, cream = 0xD9662A, 0x24262C, 0xB3A994
     L = []
     L.append(Layer("skin", Union([head.skin, Union([body.base], 0)], 0.02), "skin",
                    skin_paint(0xC68E6A, head, 0x2A1B14, stubble=0.35)))
     L.append(Layer("eyes", head.eyes, "eye", eye_paint(head, 0x5A3A22)))
     # textured quiff swept up and back over faded sides
-    roots = scalp_points(70, 1.775, -0.07, 0.095, seed=3)
+    roots = scalp_points(46, 1.775, -0.08, 0.095, seed=3)
     hair = Union([hair_cap(head, 1.775, 1.63, 0.0025),
-                  swept(roots, lambda p: (p[0] * 0.8, 0.45, -1.0), 0.075, 0.02, 0.007, 0.22, seed=3, k=0.01),
-                  swept(scalp_points(16, 1.8, 0.03, 0.1, seed=9), lambda p: (p[0] * 0.4, 0.8, -0.6), 0.055, 0.019, 0.007, 0.4, seed=9, k=0.01)], 0.01)
+                  hair_mass(1.79, 1.7, 0.008, 1.74, 0.012),
+                  locks(roots, lambda p: (p[0] * 0.6, 0.35, -1.0), 0.085, 0.02, 0.28, seed=3, k=0.007),
+                  locks(scalp_points(14, 1.8, 0.03, 0.1, seed=9), lambda p: (p[0] * 0.5, 0.9, -0.5), 0.065, 0.019, 0.45, seed=9, k=0.007)], 0.008)
     L.append(Layer("hair", hair, "hair", hair_paint(0x2A1B14, 0x6A4A30)))
     # shell jacket: orange, panelled, high collar, cream piping
     jk = jacket(body, 0.013, 0.965, 0.69, 0.004, 0.0018)
     jk = Union([jk, collar(0.065, 0.075, 0.012, 0.012)], 0.008)
-    L.append(Layer("jacket", jk, "cloth", painter(orange, 0.75, 0.035, 14, 0.12, 0.35,
+    L.append(Layer("jacket", jk, "cloth", painter(orange, 0.75, 0.03, 10, 0.12, 0.35,
                                                   seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24), ((1, 0, 0), 0.46), ((-1, 0, 0), 0.46)],
-                                                  stitch=True, extra=chain(yoke(cream), zipper(0.965)))))
+                                                  stitch=True)))
+    L.append(Layer("yoke", yoke_panel(jk, 0.0006), "cloth", painter(cream, 0.8, 0.02, 10, 0.12, 0.3)))
+    L.append(Layer("placket", placket(jk, 0.965, 1.49), "rubber", painter(0x1E1F23, 0.5, 0.02, 20, 0.1, 0.3)))
+    L.append(Layer("zip pull", Box(v(0, 1.47, 0.142), (0.004, 0.011, 0.0025), 0.0015, rot_xyz(-0.2, 0, 0)), "metal", painter(0xB8BCC2, 0.25, 0.02, 30, 0.1, 0.1)))
+    L.append(Layer("waistband", waistband(body, 0.94, 0.03, 0.019), "cloth", painter(dark, 0.85, 0.02, 20, 0.1, 0.4)))
     L.append(Layer("cuffs", cuffs(body, 0.69, 0.017, 0.026), "rubber", painter(dark, 0.6, 0.04, 40, 0.1, 0.2)))
     L.append(Layer("pants", pants(body, 0.009, 1.0, 0.2), "cloth", painter(0x2F3340, 0.85, 0.06, 40, 0.1, 0.4,
                                                                         seams=[((1, 0, 0), 0.0), ((1, 0, 0), 0.135), ((-1, 0, 0), 0.135)], stitch=True)))
@@ -464,6 +526,67 @@ def zipper(hem):
         cc = np.where(teeth[:, None], np.array([0.62, 0.64, 0.68], F), np.array([0.08, 0.08, 0.09], F))
         return np.where(z[:, None], cc, c)
     return f
+
+
+def hs(n, o):
+    """The half-space n.p >= o (an SDF, negative inside)."""
+    n = np.asarray(n, F)
+    ln = np.linalg.norm(n)
+    return Plane(-n / ln, -o / ln)
+
+
+def panel(surface, t, regions, k=0.002):
+    """A raised panel on `surface` (a garment SDF): the surface offset by
+    `t`, clipped to the given half-spaces. Built as its own layer so the
+    colour edge is a real edge in the mesh."""
+    return Inter([Offset(surface, t), *regions], k)
+
+
+def recolor(surface, regions, lift=0.0006):
+    """The part of a garment inside `regions`, as its own layer (a hair
+    proud of it), for a crisp colour change with no geometry step."""
+    return Inter([Offset(surface, lift), *regions], 0)
+
+
+def sleeves_of(surface, x0, lift=0.0006):
+    return Union([recolor(surface, [hs((s, 0, 0), x0)], lift) for s in (-1, 1)], 0)
+
+
+def band_of(surface, y, w, lift=0.0006):
+    return recolor(surface, [hs((0, 1, 0), y - w / 2), hs((0, -1, 0), -(y + w / 2))], lift)
+
+
+def piping(surface, w=0.0018, lift=0.0009, y0=1.0, y1=1.45):
+    """Two diagonal accent lines down the front (from the shoulders in
+    towards the waist)."""
+    out = []
+    for sg in (-1, 1):
+        n = np.array([sg * 1.0, 0.25, 0], F)
+        o = 0.06 + 0.25 * 1.3
+        ln = np.linalg.norm(n)
+        out.append(recolor(surface, [hs(n, o - w * ln), hs(-n, -(o + w * ln)), hs((0, 0, 1), 0.0),
+                                     hs((0, 1, 0), y0), hs((0, -1, 0), -y1)], lift))
+    return Union(out, 0)
+
+
+def yoke_panel(jk, t=0.0025, cuff_x=0.69, sleeve_w=0.014):
+    """Shoulder yoke (a V across chest and back) and a stripe along the top
+    of each sleeve."""
+    v_part = Inter([Offset(jk, t), hs((-0.5, 1, 0), 1.31), hs((0.5, 1, 0), 1.31), hs((-1, 0, 0), -0.21), hs((1, 0, 0), -0.21)], 0.002)
+    out = [v_part]
+    for sgn in (-1, 1):
+        out.append(Inter([Offset(jk, t), hs((0, 1, 0), 1.447), hs((0, -1, 0), -(1.447 + sleeve_w)),
+                          hs((sgn, 0, 0), 0.205), hs((-sgn, 0, 0), -cuff_x + 0.01)], 0.002))
+    return Union(out, 0.002)
+
+
+def placket(jk, hem, top=1.5, w=0.007, t=0.0035):
+    """The zip placket down the front of a jacket."""
+    return Inter([Offset(jk, t), hs((1, 0, 0), -w), hs((-1, 0, 0), -w), hs((0, 0, 1), 0.05), hs((0, 1, 0), hem + 0.004), hs((0, -1, 0), -top)], 0.0015)
+
+
+def waistband(body, hem, h=0.035, t=0.019):
+    return Inter([Offset(body.torso, t), hs((0, 1, 0), hem - 0.004), hs((0, -1, 0), -(hem + h))], 0.003)
 
 
 def lens_sheen(col):
@@ -747,8 +870,8 @@ def wren(J):
     body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0x8A4A3E, seed=41)
     yel, navy = 0xF2C230, 0x22304A
     hoodie = jacket(body, 0.016, 0.94, 0.66, 0.01, 0.0024)
-    L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True,
-                                                     extra=sleeve_color(navy, 0.3))))
+    L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True)))
+    L.append(Layer("sleeves", sleeves_of(hoodie, 0.3), "cloth", painter(navy, 0.9, 0.03, 12, 0.14, 0.45)))
     L.append(Layer("hood", hood_down(), "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.5)))
     L.append(Layer("pocket", Inter([Offset(body.abdomen, 0.026), Plane(v(0, 1, 0), 1.08), Plane(v(0, -1, 0), -0.96), Plane(v(0, 0, -1), -0.05)], 0.004), "cloth",
                    painter(0xE0B02A, 0.9, 0.03, 12, 0.14, 0.5)))
@@ -765,9 +888,11 @@ def wren(J):
 def vex(J):
     body, head, L = standard(J, False, dict(jaw=0.98, chin=1.0, nose=0.95, eye=1.0, cheek=1.05), 0xEBC2A6, 0x2A1838, 0x6A3AA0, "undercut", 0x8E3BD6, 0xD08AFF, seed=51)
     black, mag = 0x1C1B22, 0xE0328A
-    L.append(Layer("jacket", jacket(body, 0.012, 0.97, 0.69, 0.002), "cloth",
-                   painter(black, 0.6, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.04), ((-1, 0, 0), 0.04), ((1, 0, 0), 0.3), ((-1, 0, 0), 0.3)], stitch=False,
-                           extra=chain(panel_lines(mag), zipper(0.97)))))
+    jk = jacket(body, 0.012, 0.97, 0.69, 0.002)
+    L.append(Layer("jacket", jk, "cloth",
+                   painter(black, 0.6, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.04), ((-1, 0, 0), 0.04), ((1, 0, 0), 0.3), ((-1, 0, 0), 0.3)], stitch=False)))
+    L.append(Layer("piping", piping(jk), "emissive", glow_paint(0xFF3DA8)))
+    L.append(Layer("placket", placket(jk, 0.97, 1.49), "rubber", painter(0x2A2733, 0.5, 0.02, 20, 0.1, 0.3)))
     L.append(Layer("collar", collar(0.07, 0.074, 0.011), "cloth", painter(black, 0.6, 0.03, 18, 0.12, 0.4)))
     L.append(Layer("straps", straps(body, 0.02), "leather", painter(0x2A2733, 0.45, 0.04, 40, 0.1, 0.3, wear=0.3)))
     L.append(Layer("core", Sphere(v(0, 1.25, 0.132), 0.014), "emissive", glow_paint(0xFF3DA8)))
@@ -784,9 +909,10 @@ def vex(J):
 def cinder(J):
     body, head, L = standard(J, False, dict(jaw=1.08, chin=1.05, nose=1.05, brow=1.15, eye=0.96), 0x8C5A3C, 0x2A1810, 0x8A3A16, "mohawk", 0xD8431E, 0xFFB040, seed=61)
     red = 0x7A1F1A
-    L.append(Layer("jacket", jacket(body, 0.014, 0.96, 0.66, 0.004), "leather",
-                   painter(red, 0.55, 0.04, 20, 0.15, 0.4, wear=0.35, wear_col=0xB84A30, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=True,
-                           extra=sleeve_color(0x2A2222, 0.24))))
+    jk = jacket(body, 0.014, 0.96, 0.66, 0.004)
+    L.append(Layer("jacket", jk, "leather",
+                   painter(red, 0.55, 0.04, 20, 0.15, 0.4, wear=0.35, wear_col=0xB84A30, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=True)))
+    L.append(Layer("sleeves", sleeves_of(jk, 0.24), "leather", painter(0x2A2222, 0.55, 0.04, 20, 0.15, 0.4, wear=0.3, wear_col=0x5A4A44)))
     L.append(Layer("collar", collar(0.05, 0.078, 0.012, 0.02), "leather", painter(0x2A2222, 0.6, 0.04, 30, 0.1, 0.3)))
     L.append(Layer("mask", face_mask(head, 0.007, 1.675), "cloth", painter(0x2C2626, 0.9, 0.05, 30, 0.12, 0.4, extra=knit())))
     L.append(Layer("pauldron", pauldron(J, -1, 1.05), "metal", painter(0x3A3434, 0.4, 0.04, 30, 0.15, 0.3, wear=0.6, wear_col=0xA08070)))
@@ -802,10 +928,14 @@ def cinder(J):
 def halcyon(J):
     body, head, L = standard(J, True, dict(jaw=0.95, chin=1.0, nose=0.95, eye=1.02, cheek=1.15, lips=1.08), 0x4E3426, 0xD0D4DA, 0x3AA0A8, "long", 0xE6E8EC, 0xFFFFFF, lip=0x6A3A34, seed=71)
     white, teal = 0xE8EAEC, 0x2E7F86
-    L.append(Layer("coat", Union([jacket(body, 0.014, 0.97, 0.69, 0.006), coat_tails(body, 0.99, 0.38, 0.08)], 0.01), "cloth",
-                   painter(white, 0.75, 0.025, 14, 0.1, 0.35, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.03), ((-1, 0, 0), 0.03)], stitch=True,
-                           extra=chain(sleeve_color(teal, 0.25), trim_band(teal, 0.6, 0.012)))))
-    L.append(Layer("collar", collar(0.085, 0.078, 0.012, 0.016), "cloth", painter(white, 0.75, 0.025, 14, 0.1, 0.35, extra=trim_band(teal, 1.53, 0.008))))
+    coat = Union([jacket(body, 0.014, 0.97, 0.69, 0.006), coat_tails(body, 0.99, 0.38, 0.08)], 0.01)
+    col = collar(0.085, 0.078, 0.012, 0.016)
+    L.append(Layer("coat", coat, "cloth",
+                   painter(white, 0.75, 0.025, 14, 0.1, 0.35, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.03), ((-1, 0, 0), 0.03)], stitch=True)))
+    L.append(Layer("sleeves", sleeves_of(coat, 0.25), "cloth", painter(teal, 0.75, 0.025, 14, 0.1, 0.35)))
+    L.append(Layer("hem band", band_of(coat, 0.6, 0.014), "cloth", painter(teal, 0.75, 0.025, 14, 0.1, 0.35)))
+    L.append(Layer("collar", col, "cloth", painter(white, 0.75, 0.025, 14, 0.1, 0.35)))
+    L.append(Layer("collar band", band_of(col, 1.53, 0.01), "cloth", painter(teal, 0.75, 0.025, 14, 0.1, 0.35)))
     L.append(Layer("cuffs", cuffs(body, 0.69, 0.018, 0.028), "metal", painter(0x2E9AA3, 0.35, 0.03, 40, 0.1, 0.2, wear=0.4)))
     L.append(Layer("gloves", gloves(body), "leather", painter(0x2E3438, 0.5, 0.05, 80, 0.1, 0.3, wear=0.25)))
     L.append(Layer("sash", belt(body, 0.95, 0.99, 0.024), "cloth", painter(teal, 0.8, 0.04, 30, 0.1, 0.35)))
@@ -838,11 +968,17 @@ def rook(J):
 def sable(J):
     body, head, L = standard(J, True, dict(jaw=0.92, chin=0.98, nose=0.92, eye=1.04, cheek=1.12), 0xF2D3C2, 0x0E0E10, 0x7A4A2A, "slick", 0x0E0E10, 0x3A3A44, lip=0x7A2A30, seed=91)
     black, gold = 0x141416, 0xC9A34A
-    L.append(Layer("coat", Union([jacket(body, 0.013, 0.97, 0.69, 0.003), coat_tails(body, 0.985, 0.4, 0.05, open_w=0.05)], 0.01), "cloth",
-                   painter(black, 0.55, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=False,
-                           extra=chain(trim_band(gold, 0.42, 0.008), panel_lines(gold)))))
-    L.append(Layer("collar", collar(0.09, 0.08, 0.012, 0.024), "cloth", painter(black, 0.55, 0.03, 18, 0.12, 0.4, extra=trim_band(gold, 1.555, 0.006))))
-    L.append(Layer("mask", face_mask(head, 0.0055, 1.672), "metal", painter(0x1C1C20, 0.3, 0.03, 40, 0.15, 0.3, wear=0.3, extra=panel_lines(gold))))
+    coat = Union([jacket(body, 0.013, 0.97, 0.69, 0.003), coat_tails(body, 0.985, 0.4, 0.05, open_w=0.05)], 0.01)
+    col = collar(0.09, 0.08, 0.012, 0.024)
+    L.append(Layer("coat", coat, "cloth",
+                   painter(black, 0.55, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=False)))
+    L.append(Layer("hem trim", band_of(coat, 0.425, 0.012), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.4)))
+    L.append(Layer("piping", piping(coat, 0.0016), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.4)))
+    L.append(Layer("collar", col, "cloth", painter(black, 0.55, 0.03, 18, 0.12, 0.4)))
+    L.append(Layer("collar trim", band_of(col, 1.555, 0.008), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.4)))
+    mask = face_mask(head, 0.0055, 1.672)
+    L.append(Layer("mask", mask, "metal", painter(0x1C1C20, 0.3, 0.03, 40, 0.15, 0.3, wear=0.3)))
+    L.append(Layer("mask line", recolor(mask, [hs((0, 1, 0), 1.6435), hs((0, -1, 0), -1.6465)], 0.0008), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2)))
     L.append(Layer("cuffs", cuffs(body, 0.69, 0.016, 0.026), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.5)))
     L.append(Layer("gloves", gloves(body), "leather", painter(black, 0.35, 0.05, 80, 0.1, 0.3, wear=0.2)))
     L.append(Layer("belt", belt(body, 0.95, 0.985, 0.022), "leather", painter(0x1E1E22, 0.4, 0.05, 50, 0.1, 0.3, wear=0.3)))
@@ -852,8 +988,9 @@ def sable(J):
 
 
 def knit():
+    """Soft ribbing (1 cm period: the mesh can carry it)."""
     def f(P, N, c):
-        k = 0.85 + 0.15 * (np.sin(P[:, 0] * 900 + np.sin(P[:, 1] * 600) * 2) > 0)
+        k = 0.93 + 0.07 * np.sin(P[:, 0] * 620 + np.sin(P[:, 1] * 80) * 2)
         return c * k[:, None]
     return f
 
@@ -891,6 +1028,48 @@ ROSTER = {"Kestrel": kestrel, "Moth": moth, "Basalt": basalt, "Juniper": juniper
           "Vex": vex, "Cinder": cinder, "Halcyon": halcyon, "Rook": rook, "Sable": sable}
 
 
+# heroic proportions: the head (and all it wears) a little larger than the
+# mannequin's, blending in over the neck
+HEAD_K = 1.075
+HEAD_C = np.array([0.0, 1.53, 0.0], F)
+
+
+def head_warp(P):
+    """Output-space points -> design-space points, and the local scale."""
+    w = smoothstep(1.47, 1.56, P[:, 1])[:, None]
+    k = 1 + (HEAD_K - 1) * w
+    return HEAD_C + (P - HEAD_C) / k, k[:, 0]
+
+
+class Warped(Node):
+    def __init__(self, inner):
+        self.inner = inner
+        self.bnd = None
+        if inner.bnd is not None:
+            c, R = inner.bnd
+            w = smoothstep(1.47, 1.56, np.array([c[1]], F))[0]
+            k = 1 + (HEAD_K - 1) * w
+            self.bnd = ((HEAD_C + (np.asarray(c, F) - HEAD_C) * k).astype(F), F(R * HEAD_K + 0.03))
+
+    def eval(self, p):
+        q, k = head_warp(p)
+        return (self.inner(q) * k).astype(F)
+
+
+def warp_paint(paint):
+    def f(P, N, AO, CAV):
+        q, _ = head_warp(P)
+        return paint(q, N, AO, CAV)
+    return f
+
+
 def make(name, mann_path):
     J = joints(mann_path)
-    return ROSTER[name](J)
+    a = ROSTER[name](J)
+    for L in a.layers:
+        L.node = Warped(L.node)
+        L.paint = warp_paint(L.paint)
+    # the fine head region grows with the head
+    lo, hi, h, n = a.regions[0]
+    a.regions[0] = (np.array([lo[0] * HEAD_K, lo[1], lo[2] * HEAD_K], F), np.array([hi[0] * HEAD_K, HEAD_C[1] + (hi[1] - HEAD_C[1]) * HEAD_K, hi[2] * HEAD_K], F), h, n)
+    return a
