@@ -100,6 +100,44 @@ const Tracer = struct { a: Vec3, b: Vec3, t: f32, player: bool, c: [3]f32 = .{ 1
 const Spark = struct { p: Vec3, v: Vec3, t: f32, life: f32, c: [3]f32 };
 const Burst = struct { p: Vec3, t: f32, life: f32, kind: enum { explosion, flash, shatter, implode, nova }, c: [3]f32 = .{ 1, 1, 1 } };
 const Light = struct { p: Vec3, c: [3]f32, r: f32 };
+/// A spent case flying out of a gun's ejection port and bouncing on the
+/// floor: tumbling about its own short axis, turned to `yaw`.
+const Casing = struct {
+    p: Vec3,
+    v: Vec3,
+    yaw: f32,
+    spin: f32,
+    ang: f32 = 0,
+    t: f32 = 0,
+    len: f32,
+    rad: f32,
+    shell: bool, // shotgun hull (red plastic) rather than brass
+    bounces: u8 = 0,
+    rest: bool = false,
+};
+/// The first-person gun's motion on top of its pose: recoil (pushed back,
+/// tipped up, rolled), lag behind the mouse, and a dip on landing. Damped
+/// springs, so it settles the way a held gun does.
+const VmMotion = struct {
+    back: f32 = 0,
+    back_v: f32 = 0,
+    pitch: f32 = 0,
+    pitch_v: f32 = 0,
+    roll: f32 = 0,
+    roll_v: f32 = 0,
+    dip: f32 = 0,
+    dip_v: f32 = 0,
+    sway_x: f32 = 0,
+    sway_y: f32 = 0,
+    last_yaw: f32 = 0,
+    last_pitch: f32 = 0,
+    last_muzzle: f32 = 0,
+    fall: f32 = 0,
+    on_ground: bool = true,
+    shots: u32 = 0,
+};
+/// Where a case hit something, for its sound.
+pub const Tink = struct { p: Vec3, shell: bool, loud: f32 };
 
 var dyn_verts: [160_000]mesh.Vertex = undefined;
 var skin_verts: [game.MAX_AGENTS * 9000]mesh.Vertex = undefined;
@@ -159,6 +197,14 @@ pub const Renderer = struct {
     num_bursts: usize = 0,
     lights: [8]Light = undefined,
     num_lights: usize = 0,
+    casings: [96]Casing = undefined,
+    num_casings: usize = 0,
+    /// cases that hit the floor this frame, near the camera (main plays them)
+    tinks: [8]Tink = undefined,
+    num_tinks: usize = 0,
+    vm: VmMotion = .{},
+    map: *const mapmod.Map = undefined,
+    seed: u32 = 0x9E3779B9,
 
     // per-frame
     vp: Mat4 = Mat4.identity,
@@ -175,6 +221,7 @@ pub const Renderer = struct {
     pub fn init(r: *Renderer, map: *const mapmod.Map) void {
         const backend = sg.queryBackend();
         r.zero_one = !(backend == .GLCORE or backend == .GLES3);
+        r.map = map;
         r.origin_tl = sg.queryFeatures().origin_top_left;
         if (getenv("ZIGRANT_SCALE")) |s| {
             r.render_scale = m.clamp(std.fmt.parseFloat(f32, std.mem.span(s)) catch 1, 0.25, 2);
@@ -453,6 +500,14 @@ pub const Renderer = struct {
                 s.v.y = -s.v.y * 0.35;
             }
             i += 1;
+        }
+        r.num_tinks = 0;
+        i = 0;
+        while (i < r.num_casings) {
+            if (!r.stepCasing(&r.casings[i], dt)) {
+                r.casings[i] = r.casings[r.num_casings - 1];
+                r.num_casings -= 1;
+            } else i += 1;
         }
         i = 0;
         while (i < r.num_bursts) {
@@ -855,6 +910,22 @@ pub const Renderer = struct {
             else => {},
         }
 
+        // spent cases
+        for (r.casings[0..r.num_casings]) |c| {
+            if (c.p.sub(view.eye).len() > 30) continue;
+            const s = b.xf;
+            b.xf = Mat4.translate(c.p).mul(Mat4.rotY(-c.yaw)).mul(Mat4.rotX(c.ang)).mul(Mat4.rotZ(std.math.pi * 0.5));
+            const body: mesh.Surface = if (c.shell)
+                .{ .color = .{ 0.55, 0.07, 0.05 }, .material = .painted, .roughness = 0.5 }
+            else
+                .{ .color = .{ 0.78, 0.58, 0.26 }, .material = .painted, .roughness = 0.25, .metal = 0.95 };
+            const base: mesh.Surface = .{ .color = .{ 0.8, 0.62, 0.3 }, .material = .painted, .roughness = 0.3, .metal = 0.95 };
+            const cap = if (c.shell) c.len * 0.25 else c.len * 0.12;
+            b.cylinder(V(0, -c.len * 0.5, 0), c.rad, cap, base, 6);
+            b.cylinder(V(0, -c.len * 0.5 + cap, 0), c.rad * 0.93, c.len - cap, body, 6);
+            b.xf = s;
+        }
+
         // thrown abilities
         for (g.projectiles[0..g.num_projectiles]) |p| {
             const c: [3]f32 = if (p.kind == .smoke) .{ 0.45, 0.42, 0.55 } else .{ 0.9, 0.85, 0.6 };
@@ -884,7 +955,11 @@ pub const Renderer = struct {
             tilt = 0.6 * @sin(k * std.math.pi);
         }
         if (a.switch_t > 0) drop = a.switch_t * 0.45;
-        const kick = if (a.muzzle_t > 0) @as(f32, 0.035) else 0;
+        const new_shot = a.muzzle_t > r.vm.last_muzzle + 1e-4;
+        r.vm.last_muzzle = a.muzzle_t;
+        if (new_shot) r.vmRecoil(w);
+        r.vmUpdate(a, view);
+        const vm = &r.vm;
         const bob_x = @sin(view.bob) * 0.01;
         const bob_y = @abs(@cos(view.bob)) * 0.01;
         // aim-down-sights blend: ~0.15 s in, a little faster out
@@ -905,11 +980,11 @@ pub const Renderer = struct {
         const ads_ahead: f32 = gi.sight_dist + gi.sight.z;
         const sway = 1 - k; // aimed: no bob, so the sight sits exactly on the crosshair
         const pos = view.eye
-            .add(right.scale(lerp(hip_side, ads_side, k) + bob_x * sway))
-            .add(up.scale(lerp(hip_down, ads_down, k) - drop + bob_y * sway))
-            .add(fwd.scale(lerp(hip_ahead, ads_ahead, k) - kick * (1 - k * 0.6)));
-        // (kick only moves the gun along the view axis, so it can't push the
-        // sight off the crosshair)
+            .add(right.scale(lerp(hip_side, ads_side, k) + (bob_x + vm.sway_x) * sway))
+            .add(up.scale(lerp(hip_down, ads_down, k) - drop + (bob_y + vm.sway_y + vm.dip) * sway))
+            .add(fwd.scale(lerp(hip_ahead, ads_ahead, k) - vm.back * (1 - k * 0.6)));
+        // (aimed, recoil mostly pushes the gun back along the view axis, so
+        // the sight stays on the crosshair)
         // inspect: bring the gun in, turn it to show the side, tilt back;
         // flourish skins add a full roll in the middle
         var ins_y: f32 = 0;
@@ -926,13 +1001,19 @@ pub const Renderer = struct {
             ins_pos = right.scale(-0.07 * env).add(up.scale(0.03 * env)).add(fwd.scale(-0.04 * env));
         }
         const frame = Mat4.basis(right, up, fwd.scale(-1), pos.add(ins_pos))
-            .mul(Mat4.rotX(kick * 2.5 * (1 - k * 0.7) - drop * 1.5 + ins_x))
-            .mul(Mat4.rotZ(tilt + ins_z))
+            .mul(Mat4.rotX(vm.pitch * (1 - k * 0.8) - drop * 1.5 + ins_x))
+            .mul(Mat4.rotZ(tilt + ins_z + vm.roll * (1 - k * 0.7)))
             .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
         const skin = a.skins[@intFromEnum(a.weapon())];
         const muzzle = models.buildViewmodel(&b, frame, a.weapon(), accent, skin);
         r.muzzles[view.viewer.?] = muzzle;
+        if (new_shot) {
+            // the case leaves the port to the right, up and a little back
+            const port = frame.mulPoint(models.ejectPort(a.weapon()));
+            const vel = right.scale(1.9 + r.rand() * 0.9).add(up.scale(1.2 + r.rand() * 0.8)).add(fwd.scale(-0.4 + r.rand() * 0.3)).add(a.vel);
+            r.addCasing(port, vel, view.yaw, w.category);
+        }
         if (a.muzzle_t > 0) {
             r.addLight(muzzle.add(fwd.scale(0.3)), .{ 10, 6.5, 2.8 }, 6);
             // muzzle flash billboard drawn as part of the viewmodel pass
@@ -1050,6 +1131,166 @@ pub const Renderer = struct {
     // -----------------------------------------------------------------------
     // effect API (called from gameplay event handling)
 
+    fn rand(r: *Renderer) f32 {
+        r.seed ^= r.seed << 13;
+        r.seed ^= r.seed >> 17;
+        r.seed ^= r.seed << 5;
+        return @as(f32, @floatFromInt(r.seed >> 8)) / 16777216.0;
+    }
+
+    /// A shot's kick on the first-person gun, by how hard the gun hits.
+    fn vmRecoil(r: *Renderer, w: *const wpn.Weapon) void {
+        const kick: f32 = switch (w.category) {
+            .melee => return,
+            .sidearm => 0.75,
+            .smg => 0.45,
+            .shotgun => 1.3,
+            .rifle => 0.65,
+            .sniper => 1.6,
+            .heavy => 0.5,
+        };
+        const vm = &r.vm;
+        vm.shots +%= 1;
+        // fast autos build up less per shot but don't fully settle between
+        vm.back_v += 0.55 * kick;
+        vm.pitch_v += 9.0 * kick;
+        const side: f32 = if (r.rand() < 0.5) -1 else 1;
+        vm.roll_v += side * (1.5 + r.rand() * 2.0) * kick;
+    }
+
+    /// Advances the gun's springs and its lag behind the view.
+    fn vmUpdate(r: *Renderer, a: *const game.Agent, view: View) void {
+        const vm = &r.vm;
+        var left = @min(r.frame_dt, 0.1);
+        while (left > 0) {
+            const h = @min(left, 1.0 / 240.0);
+            left -= h;
+            // stiffness / damping: back snaps home, pitch a little slower
+            spring(&vm.back, &vm.back_v, 260, 26, h);
+            spring(&vm.pitch, &vm.pitch_v, 180, 20, h);
+            spring(&vm.roll, &vm.roll_v, 140, 16, h);
+            spring(&vm.dip, &vm.dip_v, 120, 14, h);
+        }
+        vm.back = m.clamp(vm.back, -0.02, 0.09);
+        vm.pitch = m.clamp(vm.pitch, -0.1, 0.45);
+        // the gun trails the mouse a little, then catches up
+        const dt = @max(r.frame_dt, 1e-4);
+        const dyaw = m.wrapAngle(view.yaw - vm.last_yaw);
+        const dpitch = view.pitch - vm.last_pitch;
+        vm.last_yaw = view.yaw;
+        vm.last_pitch = view.pitch;
+        const tx = m.clamp(dyaw / dt * 0.0035, -0.025, 0.025);
+        const ty = m.clamp(-dpitch / dt * 0.0035, -0.02, 0.02);
+        const k = 1 - @exp(-12 * dt);
+        vm.sway_x += (tx - vm.sway_x) * k;
+        vm.sway_y += (ty - vm.sway_y) * k;
+        // landing: the gun dips with how hard you came down
+        if (!a.on_ground) vm.fall = @min(vm.fall, a.vel.y);
+        if (a.on_ground and !vm.on_ground) {
+            vm.dip_v -= m.clamp(-vm.fall, 0, 9) * 0.06;
+            vm.fall = 0;
+        }
+        vm.on_ground = a.on_ground;
+    }
+
+    /// A bullet hit agent `i` from `from`: their body flinches; the killing
+    /// shot (`kill`) pushes the falling body.
+    pub fn hitReaction(r: *Renderer, g: *const game.Game, i: usize, from: Vec3, head: bool, kill: bool) void {
+        const a = &g.agents[i];
+        var d = a.pos.sub(from);
+        d.y = 0;
+        const l = d.len();
+        if (l < 1e-3) return;
+        d = d.scale(1 / l);
+        const st = &r.rig_states[i];
+        if (kill) {
+            st.knock = d.scale(if (head) 0.25 else 0.45);
+        } else character.hit(st, a, d, head);
+    }
+
+    /// Another player's shot: their case, if they're close enough to see it.
+    pub fn ejectFrom(r: *Renderer, a: *const game.Agent, i: usize) void {
+        const w = wpn.get(a.weapon());
+        if (w.category == .melee) return;
+        const mz = r.muzzles[i];
+        if (mz.sub(r.cam).len() > 25) return;
+        const dir = m.dirFromAngles(a.yaw, a.pitch);
+        const right = m.rightFromYaw(a.yaw);
+        const back: f32 = switch (w.category) {
+            .sidearm => 0.15,
+            .smg => 0.3,
+            else => 0.45,
+        };
+        const port = mz.sub(dir.scale(back)).add(right.scale(0.03)).add(.{ .y = 0.03 });
+        const vel = right.scale(1.8 + r.rand()).add(.{ .y = 1.3 + r.rand() * 0.7 }).add(a.vel);
+        r.addCasing(port, vel, a.yaw, w.category);
+    }
+
+    fn addCasing(r: *Renderer, p: Vec3, v: Vec3, yaw: f32, cat: wpn.Category) void {
+        const size: [2]f32 = switch (cat) {
+            .melee => return,
+            .sidearm => .{ 0.021, 0.0052 },
+            .smg => .{ 0.022, 0.0052 },
+            .shotgun => .{ 0.065, 0.0105 },
+            .rifle => .{ 0.045, 0.0058 },
+            .sniper => .{ 0.07, 0.0075 },
+            .heavy => .{ 0.05, 0.006 },
+        };
+        if (r.num_casings >= r.casings.len) {
+            // drop the oldest
+            std.mem.copyForwards(Casing, r.casings[0 .. r.casings.len - 1], r.casings[1..]);
+            r.num_casings -= 1;
+        }
+        r.casings[r.num_casings] = .{
+            .p = p,
+            .v = v,
+            .yaw = yaw + (r.rand() - 0.5) * 0.6,
+            .spin = 18 + r.rand() * 14,
+            .len = size[0],
+            .rad = size[1],
+            .shell = cat == .shotgun,
+        };
+        r.num_casings += 1;
+    }
+
+    /// Moves a case, bouncing it off the level. False once it's gone.
+    fn stepCasing(r: *Renderer, c: *Casing, dt: f32) bool {
+        c.t += dt;
+        if (c.t > 6) return false;
+        if (c.rest) return true;
+        c.v.y -= 9.8 * dt;
+        c.ang += c.spin * dt;
+        const step = c.v.scale(dt);
+        const d = step.len();
+        if (d > 1e-6) {
+            const dir = step.scale(1 / d);
+            if (r.map.raycast(c.p, dir, d + c.rad)) |hit| {
+                c.p = c.p.add(dir.scale(@max(hit.t - c.rad, 0)));
+                const vn = c.v.dot(hit.normal);
+                const speed = -vn;
+                // reflect, losing most of the bounce and some slide
+                c.v = c.v.sub(hit.normal.scale(vn * 1.35)).scale(0.6);
+                c.spin *= 0.6;
+                if (speed > 0.6 and c.bounces < 3) {
+                    const dist = c.p.sub(r.cam).len();
+                    if (dist < 14 and r.num_tinks < r.tinks.len) {
+                        r.tinks[r.num_tinks] = .{ .p = c.p, .shell = c.shell, .loud = m.clamp(speed / 3, 0.25, 1) / (1 + c.bounces) };
+                        r.num_tinks += 1;
+                    }
+                    c.bounces += 1;
+                }
+                if (hit.normal.y > 0.7 and c.v.len() < 0.35) {
+                    c.rest = true;
+                    // lie flat
+                    c.ang = std.math.pi * 0.5 * @round(c.ang / (std.math.pi * 0.5));
+                    if (@mod(@round(c.ang / (std.math.pi * 0.5)), 2) == 0) c.ang += std.math.pi * 0.5;
+                }
+            } else c.p = c.p.add(step);
+        }
+        if (c.p.y < -5) return false;
+        return true;
+    }
+
     pub fn addTracer(r: *Renderer, a: Vec3, b: Vec3, player: bool, c: [3]f32) void {
         if (r.num_tracers >= r.tracers.len) return;
         r.tracers[r.num_tracers] = .{ .a = a, .b = b, .t = 0.09, .player = player, .c = c };
@@ -1097,6 +1338,12 @@ pub const Renderer = struct {
 
 // ---------------------------------------------------------------------------
 // FX primitives (additive, unlit; vertex alpha drives intensity)
+
+/// One step of a damped spring pulling `x` back to 0.
+fn spring(x: *f32, v: *f32, k: f32, c: f32, h: f32) void {
+    v.* += (-k * x.* - c * v.*) * h;
+    x.* += v.* * h;
+}
 
 fn fxVert(b: *mesh.Builder, p: Vec3, c: [3]f32, a: f32) u32 {
     return b.vertex(p, .up, .{ .color = c, .material = .emissive, .alpha = m.clamp(a, 0, 1) });

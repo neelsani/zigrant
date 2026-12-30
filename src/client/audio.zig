@@ -15,6 +15,12 @@ pub const Sound = enum {
     hit_head,
     kill,
     step,
+    /// a step behind you: duller, so you can tell front from back
+    step_back,
+    /// a spent case hitting the floor
+    tink,
+    /// a shotgun hull (plastic) hitting the floor
+    tink_shell,
     reload,
     beep,
     planted,
@@ -161,9 +167,37 @@ fn synthAll() void {
             return sine(fr, t) * @exp(-t * 7) * 0.45;
         }
     }.f);
-    gen(.step, 0.09, struct {
+    gen(.step, 0.11, struct {
         fn f(t: f32, _: usize, st: *[4]f32) f32 {
-            return lowpass(st, 0, noise(), 0.08) * @exp(-t * 45) * 2.0;
+            // heel then toe: a low thud with a little grit on top
+            const heel = lowpass(st, 0, noise(), 0.08) * @exp(-t * 45) * 2.0;
+            const toe_t = @max(t - 0.035, 0);
+            const toe = lowpass(st, 1, noise(), 0.3) * @exp(-toe_t * 90) * (if (t > 0.035) @as(f32, 0.5) else 0);
+            return heel + toe;
+        }
+    }.f);
+    gen(.step_back, 0.13, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            // the same step, with the highs taken off (heard around your head)
+            const heel = lowpass(st, 0, lowpass(st, 2, noise(), 0.06), 0.25) * @exp(-t * 38) * 3.2;
+            const toe_t = @max(t - 0.035, 0);
+            const toe = lowpass(st, 1, noise(), 0.07) * @exp(-toe_t * 70) * (if (t > 0.035) @as(f32, 0.45) else 0);
+            return heel + toe;
+        }
+    }.f);
+    gen(.tink, 0.22, struct {
+        fn f(t: f32, _: usize, _: *[4]f32) f32 {
+            // a small brass tube: a few inharmonic partials, fast decay
+            const a = sine(4180, t) * @exp(-t * 32);
+            const b = sine(6950, t) * @exp(-t * 45) * 0.6;
+            const c = sine(9830, t) * @exp(-t * 60) * 0.35;
+            const click = noise() * @exp(-t * 900) * 0.6;
+            return (a + b + c) * 0.35 + click;
+        }
+    }.f);
+    gen(.tink_shell, 0.1, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            return (lowpass(st, 0, noise(), 0.35) * 1.4 + sine(820, t) * 0.4) * @exp(-t * 70);
         }
     }.f);
     gen(.reload, 0.5, struct {

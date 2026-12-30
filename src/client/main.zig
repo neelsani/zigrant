@@ -578,12 +578,53 @@ fn perfSample(dt: f32) void {
     }
 }
 
-fn spatial(pos: Vec3, eye: Vec3, yaw: f32) struct { gain: f32, pan: f32 } {
+fn spatial(pos: Vec3, eye: Vec3, yaw: f32) struct { gain: f32, pan: f32, front: f32, dy: f32 } {
     const to = pos.sub(eye);
     const d = to.len();
     const gain = 1.0 / (1.0 + d * 0.09);
-    const pan = if (d > 0.5) to.scale(1 / d).dot(m.rightFromYaw(yaw)) * 0.8 else 0;
-    return .{ .gain = gain, .pan = pan };
+    const dir = if (d > 0.5) to.scale(1 / d) else Vec3.zero;
+    const pan = dir.dot(m.rightFromYaw(yaw)) * 0.8;
+    const front = if (d > 0.5) dir.dot(m.dirFromAngles(yaw, 0)) else 1;
+    return .{ .gain = gain, .pan = pan, .front = front, .dy = to.y };
+}
+
+/// Someone else's footstep: louder and brighter in front, duller behind,
+/// quieter from another floor.
+/// Practice stats: when you first hit each target, for time to kill.
+var first_hit: [game.MAX_AGENTS]f64 = @splat(0);
+var last_hit: [game.MAX_AGENTS]f64 = @splat(0);
+
+fn practiceHit(victim: u8, head: bool) void {
+    const r = &state.ui.range;
+    r.hits += 1;
+    if (head) r.heads += 1;
+    const now: f64 = state.time;
+    // a new fight if this target hasn't been hit for a while
+    if (first_hit[victim] == 0 or now - last_hit[victim] > 2.5) first_hit[victim] = now;
+    last_hit[victim] = now;
+}
+
+fn practiceKill(victim: u8) void {
+    const r = &state.ui.range;
+    r.kills += 1;
+    if (first_hit[victim] > 0) {
+        const t: f32 = @floatCast(state.time - first_hit[victim]);
+        // one-shot kills count as 0 (instant); fights that dragged on don't count
+        if (t < 6) {
+            r.ttk_sum += t;
+            r.ttk_n += 1;
+            r.last_ttk = t;
+        }
+    }
+    first_hit[victim] = 0;
+}
+
+fn playStep(sp: anytype) void {
+    var gain = sp.gain * 0.9;
+    if (@abs(sp.dy) > 2.2) gain *= 0.6;
+    if (sp.front < -0.25) {
+        audio.play(.step_back, gain * 0.95, sp.pan * 0.85);
+    } else audio.play(.step, gain, sp.pan);
 }
 
 fn shotLayer(sk: *const skins.Skin) ?audio.Sound {
@@ -648,9 +689,11 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
         const mine = e.agent == me;
         switch (e.kind) {
             .shot => {
+                if (mine and state.mode == .practice) state.ui.range.shots += 1;
                 if (mine and predicted_self) continue; // already shown locally
                 const a = &g.agents[e.agent];
                 const start = if (mine) localMuzzle(a) else e.pos;
+                if (!mine) state.r.ejectFrom(a, e.agent);
                 const sk = skins.get(e.extra2);
                 state.r.addTracer(start, e.end, mine, sk.tracer);
                 audio.play(shotSound(e.weapon), if (mine) 0.7 else sp.gain * 0.9, if (mine) 0 else sp.pan);
@@ -659,6 +702,8 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
             .impact => if (!(mine and predicted_self)) state.r.addSparks(e.pos, e.normal, 5, .{ 0.9, 0.85, 0.6 }, rnd),
             .hit => {
                 state.r.addSparks(e.pos, .up, 7, .{ 0.85, 0.1, 0.1 }, rnd);
+                if (e.other < g.num_agents) state.r.hitReaction(g, e.other, g.agents[e.agent].pos, e.head, false);
+                if (mine and state.mode == .practice) practiceHit(e.other, e.head);
                 if (e.head) {
                     // headshot: a bright burst off the helmet, seen by everyone
                     state.r.addSparks(e.pos, .up, 14, .{ 1.0, 0.92, 0.7 }, rnd);
@@ -672,6 +717,8 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
                 if (e.other == me) state.ui.damage_t = 0.6;
             },
             .kill => {
+                if (e.extra == 0 and e.other < g.num_agents and e.agent != e.other) state.r.hitReaction(g, e.other, g.agents[e.agent].pos, e.head, true);
+                if (mine and e.other != me and state.mode == .practice) practiceKill(e.other);
                 if (e.extra == 0) pushFeed(.{ .killer = e.agent, .victim = e.other, .weapon = e.weapon, .head = e.head, .t = 6 });
                 const sk = skins.get(e.extra2);
                 if (mine and e.other != me and e.extra == 0) {
@@ -696,7 +743,7 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
                     audio.play(fs, @max(sp.gain, 0.5), sp.pan);
                 }
             },
-            .footstep => if (!mine) audio.play(.step, sp.gain * 0.9, sp.pan) else audio.play(.step, 0.18, 0),
+            .footstep => if (!mine) playStep(sp) else audio.play(.step, 0.18, 0),
             .reload => if (mine) audio.play(.reload, 0.5, 0),
             .plant_beep => audio.play(.beep, @max(sp.gain, 0.15), sp.pan),
             .planted => {
@@ -766,6 +813,7 @@ fn buildCmd() game.Cmd {
     cmd.flash = keyPressed(.E);
     cmd.dash = keyPressed(.C);
     if (state.mode == .practice) cmd.restart = keyPressed(.ENTER) or keyPressed(.KP_ENTER);
+    if (state.mode == .practice and keyPressed(.BACKSPACE)) state.ui.range = .{};
     for (state.equip_pending, 0..) |pending, wi| {
         if (!pending) continue;
         cmd.equip = .{ @intCast(wi), state.loadout[wi] };
@@ -1076,6 +1124,10 @@ export fn frame() void {
         };
     }
     state.r.prepare(view, dt);
+    for (state.r.tinks[0..state.r.num_tinks]) |t| {
+        const sp = spatial(t.p, view.eye, view.yaw);
+        audio.play(if (t.shell) .tink_shell else .tink, sp.gain * t.loud * 0.45, sp.pan);
+    }
     // record all sokol-gl / debugtext geometry before any pass
     hud.draw(world, ui, &hud_view, dt);
     state.r.render(world, view, dt);

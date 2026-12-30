@@ -122,7 +122,19 @@ pub const MenuItem = enum(u8) {
     }
 };
 
+/// Practice: how your shooting is going this session (BACKSPACE resets).
+pub const RangeStats = struct {
+    shots: u32 = 0,
+    hits: u32 = 0,
+    heads: u32 = 0,
+    kills: u32 = 0,
+    ttk_sum: f32 = 0,
+    ttk_n: u32 = 0,
+    last_ttk: f32 = 0,
+};
+
 pub const UiState = struct {
+    range: RangeStats = .{},
     started: bool = false,
     /// title menu: highlighted item, and the room code being typed
     menu_sel: MenuItem = .practice,
@@ -346,6 +358,7 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         } else if (g.phase != .buy) {
             lbl(24 * S, H - 26 * S, 4.2 * TS, MUTED4, .left, "ENTER  RESTART ROUND", .{});
         }
+        drawRange(&ui.range);
     } else if (!p.alive and g.phase != .match_end) {
         lbl(W * 0.5, H - 150 * S, 5 * TS, DIM4, .center, "SPECTATING {s}", .{g.agents[view.spectate].name()});
         keyHint(W * 0.5, H - 124 * S, "LMB", "NEXT PLAYER", .{});
@@ -666,6 +679,36 @@ const ALLY4 = [4]f32{ 0.33, 0.9, 0.86, 1 };
 const ENEMY4 = [4]f32{ 1.0, 0.36, 0.33, 1 };
 const GOLD4 = [4]f32{ 1.0, 0.82, 0.4, 1 };
 const PANEL4 = [4]f32{ 0.03, 0.04, 0.06, 0.58 };
+
+/// Practice stats, top right under the frame counter.
+fn drawRange(r: *const RangeStats) void {
+    const w = 290 * S;
+    const x = 12 * S;
+    const y = 12 * S + mapmod.H * 5 * S + 12 * S; // under the minimap
+    rect(x, y, w, 112 * S, .{ 0.03, 0.04, 0.06, 0.55 });
+    rect(x, y, 2 * S, 112 * S, .{ 0.35, 0.85, 0.8, 0.9 });
+    lbl(x + 14 * S, y + 10 * S, 4 * TS, MUTED4, .left, "PRACTICE STATS", .{});
+    const acc = if (r.shots > 0) @as(f32, @floatFromInt(r.hits)) * 100 / @as(f32, @floatFromInt(r.shots)) else 0;
+    const hs = if (r.hits > 0) @as(f32, @floatFromInt(r.heads)) * 100 / @as(f32, @floatFromInt(r.hits)) else 0;
+    const any = r.ttk_n > 0;
+    const rows = [_]struct { k: []const u8, v: f32, unit: u8 }{
+        .{ .k = "ACCURACY", .v = @min(acc, 100), .unit = '%' },
+        .{ .k = "HEADSHOTS", .v = hs, .unit = '%' },
+        .{ .k = "AVG TIME TO KILL", .v = if (r.ttk_n > 0) r.ttk_sum / @as(f32, @floatFromInt(r.ttk_n)) else 0, .unit = 's' },
+        .{ .k = "LAST TIME TO KILL", .v = r.last_ttk, .unit = 's' },
+    };
+    for (rows, 0..) |row, i| {
+        const ry = y + 30 * S + @as(f32, @floatFromInt(i)) * 17 * S;
+        lbl(x + 14 * S, ry, 4.2 * TS, DIM4, .left, "{s}", .{row.k});
+        if (row.unit == '%')
+            lbl(x + w - 14 * S, ry, 4.6 * TS, WHITE4, .right, "{d:.0}%", .{row.v})
+        else if (any)
+            lbl(x + w - 14 * S, ry, 4.6 * TS, WHITE4, .right, "{d:.2}s", .{row.v})
+        else
+            lbl(x + w - 14 * S, ry, 4.6 * TS, MUTED4, .right, "-", .{});
+    }
+    lbl(x + 14 * S, y + 96 * S, 3.6 * TS, MUTED4, .left, "{d} KILLS  {d} SHOTS   BKSP RESET", .{ r.kills, r.shots });
+}
 
 fn lbl(x: f32, y: f32, size: f32, c: [4]f32, al: Align, comptime fmt: []const u8, args: anytype) void {
     var buf: [160]u8 = undefined;

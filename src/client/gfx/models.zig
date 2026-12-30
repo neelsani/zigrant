@@ -36,6 +36,17 @@ pub const GunInfo = struct {
     sight_dist: f32 = 0.2,
 };
 
+/// Gun-space point where spent cases come out (right side of the receiver).
+pub fn ejectPort(id: wpn.WeaponId) Vec3 {
+    return switch (wpn.get(id).category) {
+        .sidearm => V(0.014, 0.05, -0.05),
+        .smg => V(0.022, 0.045, -0.1),
+        .shotgun => V(0.026, 0.04, -0.14),
+        .sniper => V(0.024, 0.045, -0.16),
+        else => V(0.024, 0.045, -0.13),
+    };
+}
+
 pub fn gunInfo(id: wpn.WeaponId) GunInfo {
     var gi = gunInfoBase(id);
     gi.sight = switch (wpn.get(id).model) {

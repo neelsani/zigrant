@@ -121,10 +121,31 @@ pub const State = struct {
     death: f32 = 0,
     reload: f32 = 0,
     alive_prev: bool = true,
+    /// hit reaction: 1 on a hit, fading over ~0.25 s; the push in the
+    /// body's own frame (x right, z forward) and whether it was the head
+    flinch: f32 = 0,
+    flinch_x: f32 = 0,
+    flinch_z: f32 = 0,
+    flinch_head: bool = false,
+    /// the killing shot's push (world, horizontal): the body slides and
+    /// falls with it
+    knock: Vec3 = .zero,
 };
+
+/// A bullet hit the agent from `dir` (shooter to victim, horizontal).
+pub fn hit(st: *State, a: *const game.Agent, dir: Vec3, head: bool) void {
+    const fwd = V(@sin(a.yaw), 0, -@cos(a.yaw));
+    const right = V(@cos(a.yaw), 0, @sin(a.yaw));
+    st.flinch = 1;
+    st.flinch_x = dir.dot(right);
+    st.flinch_z = dir.dot(fwd);
+    st.flinch_head = head;
+}
 
 pub fn update(st: *State, a: *const game.Agent, dt: f32) void {
     st.time += dt;
+    st.flinch = @max(0, st.flinch - dt * 4.5);
+    if (a.alive) st.knock = .zero;
     const c = @cos(a.yaw);
     const s = @sin(a.yaw);
     const lv = V(a.vel.x * c + a.vel.z * s, 0, -a.vel.x * s + a.vel.z * c);
@@ -299,6 +320,14 @@ pub fn build(
         const hy = st.hip_yaw;
         p.local[rig.n_hips].r = gltf.Quat.axisAngle(.up, -hy).mul(p.local[rig.n_hips].r);
         p.local[rig.n_spine1].r = gltf.Quat.axisAngle(.up, hy).mul(p.local[rig.n_spine1].r);
+        // hit reaction: the chest gives with the bullet, then recovers
+        if (st.flinch > 0) {
+            const f = st.flinch * st.flinch * (3 - 2 * st.flinch); // ease out
+            const bend = -st.flinch_z * 0.32 * f;
+            const lean = st.flinch_x * 0.22 * f;
+            p.local[rig.n_chest].r = gltf.Quat.axisAngle(V(1, 0, 0), bend).mul(gltf.Quat.axisAngle(V(0, 0, 1), lean)).mul(p.local[rig.n_chest].r);
+            if (st.flinch_head) p.local[rig.n_head].r = gltf.Quat.axisAngle(V(1, 0, 0), bend * 1.8 - 0.25 * f).mul(p.local[rig.n_head].r);
+        }
     } else {
         tmp_pose = p.*;
         sampleInto(&tmp_pose, rig, rig.a_death, m.clamp(st.death / md.animations[rig.a_death].duration, 0, 1), false);
@@ -309,7 +338,9 @@ pub fn build(
 
     // ---- weapon frame in model space (model faces +Z)
     const scale: f32 = game.STAND_H / 1.83;
-    const root = Mat4.translate(a.pos).mul(Mat4.rotY(-a.yaw)).mul(FLIP).mul(Mat4.scaling(.{ .x = scale, .y = scale, .z = scale }));
+    // dead: slide a little with the killing shot (most of it in the first 0.3 s)
+    const slide = if (alive) 0 else 1 - @exp(-st.death * 9);
+    const root = Mat4.translate(a.pos.add(st.knock.scale(slide))).mul(Mat4.rotY(-a.yaw)).mul(FLIP).mul(Mat4.scaling(.{ .x = scale, .y = scale, .z = scale }));
     var res: Built = .{ .muzzle = a.pos.add(.{ .y = 1.4 }), .muzzle_dir = m.dirFromAngles(a.yaw, a.pitch) };
     if (alive) {
         const gi = models.gunInfo(a.weapon());
