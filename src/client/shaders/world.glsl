@@ -364,7 +364,7 @@ void main() {
     ambient += env * Fr * ao * fog.z;
 
     // soft rim to separate characters from the background
-    ambient += misc.w * pow(1.0 - NdV, 3.0) * sky_horizon.rgb * 0.5;
+    ambient += misc.w * pow(1.0 - NdV, 3.0) * sky_horizon.rgb * 0.5 * ao * ao;
 
     vec3 col = direct + ambient + emissive;
 
@@ -475,3 +475,99 @@ void main() {
 @end
 
 @program outline vs_outline fs_outline
+
+// ===========================================================================
+// skinned agents: the mesh lives on the GPU in bind pose; each draw blends
+// up to four of the agent's bone matrices per vertex. Material 14 is the
+// team light: lit as emissive in the team's colour.
+
+@block skin
+#define MAX_BONES 56
+#define SKIN_MATRIX(JJ, WW) (bones[int(JJ.x * 255.0 + 0.5)] * WW.x + bones[int(JJ.y * 255.0 + 0.5)] * WW.y + bones[int(JJ.z * 255.0 + 0.5)] * WW.z + bones[int(JJ.w * 255.0 + 0.5)] * WW.w)
+@end
+
+@vs vs_skinned
+@include_block skin
+layout(binding = 0) uniform skin_vs_params {
+    mat4 vp;
+    mat4 light_vp;
+    vec4 tint;
+    vec4 team;
+    mat4 bones[MAX_BONES];
+};
+
+in vec3 position;
+in vec3 normal;
+in vec4 color0;
+in vec4 mat0;
+in vec4 joints;
+in vec4 weights;
+
+out vec3 v_wpos;
+out vec3 v_nrm;
+out vec4 v_col;
+out vec4 v_mat;
+out vec4 v_lpos;
+
+void main() {
+    mat4 s = SKIN_MATRIX(joints, weights);
+    vec4 wp = s * vec4(position, 1.0);
+    gl_Position = vp * wp;
+    v_wpos = wp.xyz;
+    v_nrm = normalize(mat3(s) * normal);
+    v_col = color0 * tint;
+    v_mat = mat0;
+    if (mat0.x * 255.0 > 13.5) {
+        v_col = vec4(team.rgb, 1.0);
+        v_mat.x = 7.0 / 255.0;
+    }
+    v_lpos = light_vp * wp;
+}
+@end
+
+@program world_skinned vs_skinned fs_world
+
+@vs vs_shadow_skinned
+@include_block skin
+layout(binding = 0) uniform skin_shadow_params {
+    mat4 light_mvp;
+    mat4 bones[MAX_BONES];
+};
+in vec3 position;
+in vec4 joints;
+in vec4 weights;
+void main() {
+    gl_Position = light_mvp * (SKIN_MATRIX(joints, weights) * vec4(position, 1.0));
+}
+@end
+
+@program shadow_skinned vs_shadow_skinned fs_shadow
+
+@vs vs_outline_skinned
+@include_block skin
+layout(binding = 0) uniform skin_outline_params {
+    mat4 vp;
+    vec4 px;
+    vec4 cam; // xyz: eye, w: how far to sink the shell behind the body (m)
+    mat4 bones[MAX_BONES];
+};
+in vec3 position;
+in vec3 normal;
+in vec4 joints;
+in vec4 weights;
+void main() {
+    mat4 s = SKIN_MATRIX(joints, weights);
+    // sink the shell away from the eye so that the body's own front faces
+    // hide creases inside the silhouette (eyes, folds, hair clumps)
+    vec3 wp = (s * vec4(position, 1.0)).xyz;
+    wp += normalize(wp - cam.xyz) * cam.w;
+    vec4 c = vp * vec4(wp, 1.0);
+    vec2 d = (vp * vec4(mat3(s) * normal, 0.0)).xy;
+    float l = length(d);
+    d = l > 1e-5 ? d / l : vec2(0.0);
+    c.xy += d * px.xy * c.w;
+    gl_Position = c;
+}
+@end
+
+@program outline_skinned vs_outline_skinned fs_outline

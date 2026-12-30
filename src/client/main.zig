@@ -90,6 +90,7 @@ const state = struct {
     var pass_action: sg.PassAction = .{};
     var perf: bool = false;
     var debug_input: bool = false;
+    var debug_lineup: bool = false;
     var sens_from_cli: bool = false;
     var debug_ads: bool = false;
     /// ZIGRANT_DEMO=<skin index>: autopilot footage for the README
@@ -1195,8 +1196,8 @@ export fn frame() void {
     } else {
         // title backdrop: slow camera drift in front of an operator lineup
         const t = state.time;
-        const e = Vec3{ .x = TITLE_X + @sin(t * 0.13) * 1.4, .y = 1.45 + @sin(t * 0.21) * 0.08, .z = TITLE_Z + 6.2 + @sin(t * 0.09) * 0.4 };
-        const to = (Vec3{ .x = TITLE_X - 0.9, .y = 1.15, .z = TITLE_Z }).sub(e).norm();
+        const e = if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.4, .z = TITLE_Z + 4.4 } else Vec3{ .x = TITLE_X + @sin(t * 0.13) * 1.4, .y = 1.45 + @sin(t * 0.21) * 0.08, .z = TITLE_Z + 6.2 + @sin(t * 0.09) * 0.4 };
+        const to = (if (state.debug_lineup) Vec3{ .x = TITLE_X - 0.2, .y = 1.1, .z = TITLE_Z } else Vec3{ .x = TITLE_X - 0.9, .y = 1.15, .z = TITLE_Z }).sub(e).norm();
         view = .{
             .eye = e,
             .yaw = m.yawFromDir(to),
@@ -1216,7 +1217,7 @@ export fn frame() void {
         audio.play(if (t.shell) .tink_shell else .tink, sp.gain * t.loud * 0.45, sp.pan);
     }
     // record all sokol-gl / debugtext geometry before any pass
-    hud.draw(world, ui, &hud_view, dt);
+    if (!(state.debug_lineup and !have_view)) hud.draw(world, ui, &hud_view, dt);
     state.r.render(world, view, dt);
     sgl.drawLayer(1);
     sdtx.draw();
@@ -1406,6 +1407,11 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
     // screenshots of the pause menu
     if (getenv("ZIGRANT_DEBUG_PAUSE") != null) state.ui.paused = true;
+    // screenshots of the agents: no menu, camera close to the lineup
+    if (getenv("ZIGRANT_DEBUG_LINEUP")) |v| {
+        state.debug_lineup = true;
+        render.agent_design_offset = std.fmt.parseInt(usize, std.mem.span(v), 10) catch 0;
+    }
     if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
         // screenshot aid: buy the named weapon and hold aim

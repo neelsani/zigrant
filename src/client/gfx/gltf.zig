@@ -463,3 +463,89 @@ pub const Pose = struct {
 fn lerp3(a: []const f32, b: []const f32, f: f32) Vec3 {
     return .{ .x = a[0] + (b[0] - a[0]) * f, .y = a[1] + (b[1] - a[1]) * f, .z = a[2] + (b[2] - a[2]) * f };
 }
+
+// ---------------------------------------------------------------------------
+// agent meshes (tools/agentgen): skinned to the mannequin's joints, painted
+// in vertex colours (alpha = roughness), one primitive per material name.
+
+pub const AgentMesh = struct {
+    verts: []mesh.SkinnedVertex,
+    indices: []u32,
+};
+
+const mesh = @import("mesh.zig");
+
+fn materialFor(name: []const u8) struct { id: u8, metal: f32 } {
+    const M = mesh.Material;
+    const eq = std.mem.eql;
+    if (eq(u8, name, "skin")) return .{ .id = @intFromEnum(M.skin), .metal = 0 };
+    if (eq(u8, name, "cloth")) return .{ .id = @intFromEnum(M.cloth), .metal = 0 };
+    if (eq(u8, name, "rubber")) return .{ .id = @intFromEnum(M.rubber), .metal = 0 };
+    if (eq(u8, name, "metal")) return .{ .id = @intFromEnum(M.painted), .metal = 0.85 };
+    if (eq(u8, name, "emissive")) return .{ .id = @intFromEnum(M.emissive), .metal = 0 };
+    if (eq(u8, name, "team")) return .{ .id = mesh.TEAM_MATERIAL, .metal = 0 };
+    // eye, hair, leather: the plain painted path (glossiness from the paint)
+    return .{ .id = @intFromEnum(M.painted), .metal = if (eq(u8, name, "leather")) 0.05 else 0 };
+}
+
+pub fn loadAgentMesh(a: std.mem.Allocator, glb: []const u8) Error!AgentMesh {
+    if (glb.len < 20 or !std.mem.eql(u8, glb[0..4], "glTF")) return error.BadGlb;
+    const json_len = std.mem.readInt(u32, glb[12..16], .little);
+    if (20 + json_len + 8 > glb.len) return error.BadGlb;
+    const json = glb[20 .. 20 + json_len];
+    const bin_hdr = 20 + json_len;
+    const bin_len = std.mem.readInt(u32, glb[bin_hdr..][0..4], .little);
+    const bin = glb[bin_hdr + 8 ..][0..bin_len];
+    const root = try std.json.parseFromSliceLeaky(Value, a, json, .{});
+    var c: Ctx = .{ .root = root, .bin = bin, .a = a };
+    const jmats = Ctx.arr(root, "materials");
+    var verts: std.ArrayList(mesh.SkinnedVertex) = .empty;
+    var indices: std.ArrayList(u32) = .empty;
+    const meshes = Ctx.arr(root, "meshes");
+    if (meshes.len == 0) return error.Unsupported;
+    for (Ctx.arr(meshes[0], "primitives")) |prim| {
+        const attrs = prim.object.get("attributes").?;
+        const pos = try c.readFloats(@intCast(attrs.object.get("POSITION").?.integer));
+        const nrm = try c.readFloats(@intCast(attrs.object.get("NORMAL").?.integer));
+        const col = try c.readFloats(@intCast(attrs.object.get("COLOR_0").?.integer));
+        const jn = try c.readFloats(@intCast(attrs.object.get("JOINTS_0").?.integer));
+        const wt = try c.readFloats(@intCast(attrs.object.get("WEIGHTS_0").?.integer));
+        const ao: ?[]f32 = if (attrs.object.get("_AO")) |x| try c.readFloats(@intCast(x.integer)) else null;
+        const mi: usize = @intCast(Ctx.int(prim, "material", 0));
+        const mname = if (mi < jmats.len) (if (jmats[mi].object.get("name")) |nm| nm.string else "") else "";
+        const mf = materialFor(mname);
+        const base: u32 = @intCast(verts.items.len);
+        const n = pos.len / 3;
+        for (0..n) |i| {
+            var w: [4]f32 = .{ wt[i * 4], wt[i * 4 + 1], wt[i * 4 + 2], wt[i * 4 + 3] };
+            const sum = w[0] + w[1] + w[2] + w[3];
+            if (sum > 1e-6) {
+                for (&w) |*x| x.* /= sum;
+            } else w = .{ 1, 0, 0, 0 };
+            // keep the quantised weights summing to exactly 255
+            var wq: [4]u8 = undefined;
+            var tot: u32 = 0;
+            for (0..4) |k| {
+                wq[k] = @intFromFloat(@round(w[k] * 255));
+                tot += wq[k];
+            }
+            if (tot != 255) wq[0] = @intCast(@as(i32, wq[0]) + 255 - @as(i32, @intCast(tot)));
+            const q = struct {
+                fn f(x: f32) u8 {
+                    return @intFromFloat(@round(std.math.clamp(x, 0, 1) * 255));
+                }
+            }.f;
+            try verts.append(a, .{
+                .pos = .{ pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2] },
+                .nrm = .{ nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2] },
+                .color = .{ q(col[i * 4]), q(col[i * 4 + 1]), q(col[i * 4 + 2]), 255 },
+                .mat = .{ mf.id, q(col[i * 4 + 3]), q(mf.metal), if (ao) |o| q(o[i]) else 255 },
+                .joints = .{ @intFromFloat(jn[i * 4]), @intFromFloat(jn[i * 4 + 1]), @intFromFloat(jn[i * 4 + 2]), @intFromFloat(jn[i * 4 + 3]) },
+                .weights = wq,
+            });
+        }
+        const idx = try c.readFloats(@intCast(prim.object.get("indices").?.integer));
+        for (idx) |v| try indices.append(a, base + @as(u32, @intFromFloat(v)));
+    }
+    return .{ .verts = verts.items, .indices = indices.items };
+}

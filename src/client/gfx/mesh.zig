@@ -36,6 +36,19 @@ pub const Vertex = extern struct {
     mat: [4]u8,
 };
 
+/// An agent's vertex on the GPU (bind pose, skinned in the shader).
+pub const SkinnedVertex = extern struct {
+    pos: [3]f32,
+    nrm: [3]f32,
+    color: [4]u8,
+    /// as Vertex.mat; material 14 is the team light
+    mat: [4]u8,
+    joints: [4]u8,
+    weights: [4]u8,
+};
+
+pub const TEAM_MATERIAL: u8 = 14;
+
 pub const Surface = struct {
     color: [3]f32,
     material: Material,

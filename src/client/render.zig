@@ -17,6 +17,9 @@ const level = @import("gfx/level.zig");
 const models = @import("gfx/models.zig");
 const gltf = @import("gfx/gltf.zig");
 const character = @import("gfx/character.zig");
+const agents = @import("gfx/agents.zig");
+/// screenshot aid: which agent designs the title lineup shows
+pub var agent_design_offset: usize = 0;
 const assets = @import("assets");
 const textures = @import("gfx/textures.zig");
 const m = shared.math;
@@ -150,6 +153,14 @@ fn lerp(a: f32, b: f32, t: f32) f32 {
     return a + (b - a) * t;
 }
 
+/// One GPU-skinned agent this frame.
+const SkinDraw = struct {
+    mesh: mesh.GpuMesh,
+    bones: [character.MAX_BONES]Mat4,
+    team: [3]f32,
+    outline: bool,
+};
+
 pub const Renderer = struct {
     zero_one: bool = false,
     origin_tl: bool = false,
@@ -189,6 +200,13 @@ pub const Renderer = struct {
     skin_vbuf: sg.Buffer = .{},
     skin_ibuf: sg.Buffer = .{},
     skin_count: u32 = 0,
+    /// sculpted agents on the GPU, per roster entry (null: not generated)
+    agent_gpu: [agents.roster.len]?mesh.GpuMesh = @splat(null),
+    pip_skinned: sg.Pipeline = .{},
+    pip_shadow_skinned: sg.Pipeline = .{},
+    pip_outline_skinned: sg.Pipeline = .{},
+    skin_draws: [game.MAX_AGENTS]SkinDraw = undefined,
+    num_skin_draws: usize = 0,
     muzzles: [game.MAX_AGENTS]Vec3 = @splat(Vec3.zero),
 
     tracers: [64]Tracer = undefined,
@@ -304,6 +322,67 @@ pub const Renderer = struct {
             .label = "additive",
         });
 
+        // GPU-skinned agents: lit, shadow and outline
+        {
+            const SV = mesh.SkinnedVertex;
+            var sl: sg.VertexLayoutState = .{};
+            sl.buffers[0].stride = @sizeOf(SV);
+            sl.attrs[shd.ATTR_world_skinned_position] = .{ .format = .FLOAT3, .offset = @offsetOf(SV, "pos") };
+            sl.attrs[shd.ATTR_world_skinned_normal] = .{ .format = .FLOAT3, .offset = @offsetOf(SV, "nrm") };
+            sl.attrs[shd.ATTR_world_skinned_color0] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "color") };
+            sl.attrs[shd.ATTR_world_skinned_mat0] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "mat") };
+            sl.attrs[shd.ATTR_world_skinned_joints] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "joints") };
+            sl.attrs[shd.ATTR_world_skinned_weights] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "weights") };
+            r.pip_skinned = sg.makePipeline(.{
+                .shader = sg.makeShader(shd.worldSkinnedShaderDesc(backend)),
+                .layout = sl,
+                .index_type = .UINT32,
+                .depth = hdr_depth,
+                .colors = hdr_colors,
+                .cull_mode = .BACK,
+                .face_winding = .CCW,
+                .sample_count = MSAA,
+                .label = "skinned",
+            });
+            var ss: sg.VertexLayoutState = .{};
+            ss.buffers[0].stride = @sizeOf(SV);
+            ss.attrs[shd.ATTR_shadow_skinned_position] = .{ .format = .FLOAT3, .offset = @offsetOf(SV, "pos") };
+            ss.attrs[shd.ATTR_shadow_skinned_joints] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "joints") };
+            ss.attrs[shd.ATTR_shadow_skinned_weights] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "weights") };
+            r.pip_shadow_skinned = sg.makePipeline(.{
+                .shader = sg.makeShader(shd.shadowSkinnedShaderDesc(backend)),
+                .layout = ss,
+                .index_type = .UINT32,
+                .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = true },
+                .colors = blk: {
+                    var c: [8]sg.ColorTargetState = @splat(.{});
+                    c[0].pixel_format = .NONE;
+                    break :blk c;
+                },
+                .cull_mode = .FRONT,
+                .face_winding = .CCW,
+                .sample_count = 1,
+                .label = "shadow-skinned",
+            });
+            var so: sg.VertexLayoutState = .{};
+            so.buffers[0].stride = @sizeOf(SV);
+            so.attrs[shd.ATTR_outline_skinned_position] = .{ .format = .FLOAT3, .offset = @offsetOf(SV, "pos") };
+            so.attrs[shd.ATTR_outline_skinned_normal] = .{ .format = .FLOAT3, .offset = @offsetOf(SV, "nrm") };
+            so.attrs[shd.ATTR_outline_skinned_joints] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "joints") };
+            so.attrs[shd.ATTR_outline_skinned_weights] = .{ .format = .UBYTE4N, .offset = @offsetOf(SV, "weights") };
+            r.pip_outline_skinned = sg.makePipeline(.{
+                .shader = sg.makeShader(shd.outlineSkinnedShaderDesc(backend)),
+                .layout = so,
+                .index_type = .UINT32,
+                .depth = .{ .pixel_format = .DEPTH, .compare = .LESS_EQUAL, .write_enabled = false },
+                .colors = hdr_colors,
+                .cull_mode = .FRONT,
+                .face_winding = .CCW,
+                .sample_count = MSAA,
+                .label = "outline-skinned",
+            });
+        }
+
         // shadow: depth only, front-face culling to avoid acne on lit faces
         var shadow_layout = sg.VertexLayoutState{};
         shadow_layout.buffers[0].stride = @sizeOf(mesh.Vertex);
@@ -418,6 +497,20 @@ pub const Renderer = struct {
         r.skin_vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = rig.nverts * game.MAX_AGENTS * @sizeOf(mesh.Vertex), .label = "skin-verts" });
         std.log.info("character rig: {d} verts, {d} bones, {d} animations", .{ rig.nverts, rig.model.joints.len, rig.model.animations.len });
         r.rig = rig;
+        if (rig.model.joints.len > character.MAX_BONES) return;
+        for (assets.agent_glbs, 0..) |maybe, ai| {
+            const bytes = maybe orelse continue;
+            const am = gltf.loadAgentMesh(rig_arena.allocator(), bytes) catch |e| {
+                std.log.err("agent {d} mesh failed to load ({s})", .{ ai, @errorName(e) });
+                continue;
+            };
+            r.agent_gpu[ai] = .{
+                .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(am.verts), .label = "agent-verts" }),
+                .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(am.indices), .label = "agent-idx" }),
+                .count = @intCast(am.indices.len),
+            };
+            std.log.info("agent {s}: {d} verts, {d} tris", .{ agents.roster[ai].name, am.verts.len, am.indices.len / 3 });
+        }
     }
 
     fn ensureTargets(r: *Renderer) void {
@@ -564,6 +657,42 @@ pub const Renderer = struct {
         }
     }
 
+    /// GPU-skinned agents, then their outlines.
+    fn drawSkinned(r: *Renderer, view: View) void {
+        sg.applyPipeline(r.pip_skinned);
+        r.applyFs(0, 6, 1, 0.6);
+        for (r.skin_draws[0..r.num_skin_draws]) |*d| {
+            const u: shd.SkinVsParams = .{
+                .vp = r.vp,
+                .light_vp = r.light_vp,
+                .tint = .{ .x = 1, .y = 1, .z = 1, .w = 1 },
+                .team = .{ .x = d.team[0], .y = d.team[1], .z = d.team[2], .w = 1 },
+                .bones = d.bones,
+            };
+            sg.applyUniforms(shd.UB_skin_vs_params, sg.asRange(&u));
+            sg.applyUniforms(shd.UB_fs_params, sg.asRange(&r.fs));
+            r.bindMesh(d.mesh.vbuf, d.mesh.ibuf, true);
+            sg.draw(0, d.mesh.count, 1);
+        }
+        if (view.outline_color[3] <= 0) return;
+        sg.applyPipeline(r.pip_outline_skinned);
+        const w_px = @max(1.5, 2.5 * @as(f32, @floatFromInt(r.rt.h)) / 1080.0);
+        const px: m.Vec4 = .{ .x = 2 * w_px / @as(f32, @floatFromInt(r.rt.w)), .y = 2 * w_px / @as(f32, @floatFromInt(r.rt.h)) };
+        const c = view.outline_color;
+        const fs: shd.OutlineFsParams = .{ .outline_col = .{ .x = c[0], .y = c[1], .z = c[2], .w = 1 } };
+        for (r.skin_draws[0..r.num_skin_draws]) |*d| {
+            if (!d.outline) continue;
+            const u: shd.SkinOutlineParams = .{ .vp = r.vp, .px = px, .cam = .{ .x = view.eye.x, .y = view.eye.y, .z = view.eye.z, .w = 0.05 }, .bones = d.bones };
+            sg.applyUniforms(shd.UB_skin_outline_params, sg.asRange(&u));
+            sg.applyUniforms(shd.UB_outline_fs_params, sg.asRange(&fs));
+            var bind: sg.Bindings = .{};
+            bind.vertex_buffers[0] = d.mesh.vbuf;
+            bind.index_buffer = d.mesh.ibuf;
+            sg.applyBindings(bind);
+            sg.draw(0, d.mesh.count, 1);
+        }
+    }
+
     fn bindMesh(r: *Renderer, vb: sg.Buffer, ib: sg.Buffer, with_shadow: bool) void {
         var bind: sg.Bindings = .{};
         bind.vertex_buffers[0] = vb;
@@ -658,6 +787,15 @@ pub const Renderer = struct {
                 r.bindMesh(r.skin_vbuf, r.skin_ibuf, false);
                 sg.draw(0, r.skin_count, 1);
             }
+            if (r.num_skin_draws > 0) {
+                sg.applyPipeline(r.pip_shadow_skinned);
+                for (r.skin_draws[0..r.num_skin_draws]) |*d| {
+                    const u: shd.SkinShadowParams = .{ .light_mvp = r.light_vp, .bones = d.bones };
+                    sg.applyUniforms(shd.UB_skin_shadow_params, sg.asRange(&u));
+                    r.bindMesh(d.mesh.vbuf, d.mesh.ibuf, false);
+                    sg.draw(0, d.mesh.count, 1);
+                }
+            }
             sg.endPass();
         }
 
@@ -712,6 +850,7 @@ pub const Renderer = struct {
                 sg.draw(0, r.skin_count, 1);
                 r.drawOutlines(view);
             }
+            if (r.num_skin_draws > 0) r.drawSkinned(view);
 
             // smoke shells
             if (g.num_smokes > 0) {
@@ -864,6 +1003,7 @@ pub const Renderer = struct {
                 .size = slot * rig.nverts * @sizeOf(mesh.Vertex),
             });
         };
+        r.num_skin_draws = 0;
         for (g.agents[0..g.num_agents], 0..) |*a, i| {
             models.updateAnim(&r.anims[i], a, dt);
             if (view.viewer != null and view.viewer.? == i and a.alive) {
@@ -879,12 +1019,21 @@ pub const Renderer = struct {
                 .carried => |c| c == i,
                 else => false,
             };
-            const res = if (r.rig) |*rig| blk: {
+            const design_i = (i + agent_design_offset) % agents.roster.len;
+            const gpu = if (r.rig != null) r.agent_gpu[design_i] else null;
+            const res = if (gpu) |gm| blk: {
+                character.update(&r.rig_states[i], a, dt);
+                const d = &r.skin_draws[r.num_skin_draws];
+                r.num_skin_draws += 1;
+                d.* = .{ .mesh = gm, .bones = undefined, .team = accent, .outline = !ally and a.alive };
+                const bres = character.build(&r.rig.?, &r.rig_states[i], a, &.{}, &b, accent, carrying, agents.get(design_i), &d.bones);
+                break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };
+            } else if (r.rig) |*rig| blk: {
                 character.update(&r.rig_states[i], a, dt);
                 const out = skin_verts[slot * rig.nverts ..][0..rig.nverts];
                 r.skin_outline[slot] = !ally and a.alive;
                 slot += 1;
-                const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying);
+                const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying, agents.get(design_i), null);
                 break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };
             } else models.buildOperator(&b, a, &r.anims[i], accent, carrying);
             r.muzzles[i] = res.muzzle;

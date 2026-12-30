@@ -6,6 +6,7 @@ const shared = @import("shared");
 const gltf = @import("gltf.zig");
 const mesh = @import("mesh.zig");
 const models = @import("models.zig");
+const agents = @import("agents.zig");
 const m = shared.math;
 const game = shared.game;
 const wpn = shared.weapons;
@@ -40,6 +41,14 @@ pub const Rig = struct {
     n_ua_r: usize,
     n_fa_r: usize,
     n_hand_r: usize,
+    n_neck: usize,
+    n_spine2: usize,
+    n_thigh_l: usize,
+    n_thigh_r: usize,
+    n_shin_l: usize,
+    n_shin_r: usize,
+    /// body region of each vertex (from the bone it follows most)
+    region: []const agents.Region = &.{},
     upper: [gltf.MAX_NODES]bool,
     /// the model's up, in the frames the hips and spine1 rotate in (their
     /// parents'): the strafe twist turns about it. The skeleton's root is
@@ -92,10 +101,25 @@ pub const Rig = struct {
             .n_ua_r = try A.node(&model, "DEF-upper_arm.R"),
             .n_fa_r = try A.node(&model, "DEF-forearm.R"),
             .n_hand_r = try A.node(&model, "DEF-hand.R"),
+            .n_neck = try A.node(&model, "DEF-neck"),
+            .n_spine2 = try A.node(&model, "DEF-spine.002"),
+            .n_thigh_l = try A.node(&model, "DEF-thigh.L"),
+            .n_thigh_r = try A.node(&model, "DEF-thigh.R"),
+            .n_shin_l = try A.node(&model, "DEF-shin.L"),
+            .n_shin_r = try A.node(&model, "DEF-shin.R"),
             .upper = @splat(false),
             .hand_l_desc = @splat(false),
             .hand_r_desc = @splat(false),
         };
+        if (model.verts.len > region_buf.len) return error.TooManyVerts;
+        for (model.verts, 0..) |v, vi| {
+            var best: usize = 0;
+            for (1..4) |k| if (v.weights[k] > v.weights[best]) {
+                best = k;
+            };
+            region_buf[vi] = agents.regionOf(model.nodes[model.joints[v.joints[best]]].name);
+        }
+        r.region = region_buf[0..model.verts.len];
         r.up_hips = upIn(&model, r.n_hips);
         r.up_spine1 = upIn(&model, r.n_spine1);
         const spine2 = try A.node(&model, "DEF-spine.002");
@@ -116,6 +140,11 @@ pub const Rig = struct {
         return false;
     }
 };
+
+var region_buf: [9000]agents.Region = undefined;
+
+/// bone palette size of the skinned shaders (world.glsl MAX_BONES)
+pub const MAX_BONES = 56;
 
 pub const State = struct {
     phase: f32 = 0,
@@ -294,6 +323,10 @@ pub fn build(
     gear: *mesh.Builder,
     accent: [3]f32,
     carrying: bool,
+    design: *const agents.Design,
+    /// GPU-skinned agent mesh: receive the bone palette instead of CPU
+    /// skinning into `skinned` (and skip the box outfit)
+    bones_out: ?*[MAX_BONES]Mat4,
 ) Built {
     const md = &rig.model;
     const n = md.nodes.len;
@@ -404,12 +437,18 @@ pub fn build(
 
     // ---- skinning
     for (md.joints, 0..) |j, i| skin[i] = root.mul(globals[j]).mul(md.inverse_bind[i]);
-    const main_c = mesh.hex(0x2E3238);
-    const joint_c = mesh.hex(0x50565E);
-    const main_s: mesh.Surface = .{ .color = main_c, .material = .cloth, .roughness = 0.8 };
-    const joint_s: mesh.Surface = .{ .color = joint_c, .material = .painted, .roughness = 0.45, .metal = 0.3 };
-    const mc = [2][4]u8{ main_s.packColor(), joint_s.packColor() };
-    const mm = [2][4]u8{ main_s.packMat(1), joint_s.packMat(1) };
+    if (bones_out) |bo| {
+        for (0..@min(md.joints.len, MAX_BONES)) |i| bo[i] = skin[i];
+        if (carrying) agents.buildCarry(gear, root.mul(boneFrame(rig.n_chest)));
+        return res;
+    }
+    var mc: [6][4]u8 = undefined;
+    var mm: [6][4]u8 = undefined;
+    for (0..6) |ri| {
+        const s = agents.regionSurface(design, @enumFromInt(ri));
+        mc[ri] = s.packColor();
+        mm[ri] = s.packMat(1);
+    }
     for (md.verts, 0..) |v, vi| {
         var x: [12]f32 = @splat(0);
         inline for (0..4) |k| {
@@ -436,12 +475,26 @@ pub fn build(
         nx *= il;
         ny *= il;
         nz *= il;
-        const mi: usize = @min(v.material, 1);
+        const mi: usize = @intFromEnum(rig.region[vi]);
         skinned[vi] = .{ .pos = .{ px, py, pz }, .nrm = .{ nx, ny, nz }, .color = mc[mi], .mat = mm[mi] };
     }
 
     // ---- gear attached to bones
-    buildGear(rig, gear, root, accent, carrying);
+    agents.buildOutfit(gear, .{
+        .head = root.mul(boneFrame(rig.n_head)),
+        .neck = root.mul(boneFrame(rig.n_neck)),
+        .chest = root.mul(boneFrame(rig.n_chest)),
+        .spine2 = root.mul(boneFrame(rig.n_spine2)),
+        .hips = root.mul(boneFrame(rig.n_hips)),
+        .ua_l = root.mul(boneFrame(rig.n_ua_l)),
+        .ua_r = root.mul(boneFrame(rig.n_ua_r)),
+        .fa_l = root.mul(boneFrame(rig.n_fa_l)),
+        .fa_r = root.mul(boneFrame(rig.n_fa_r)),
+        .thigh_l = root.mul(boneFrame(rig.n_thigh_l)),
+        .thigh_r = root.mul(boneFrame(rig.n_thigh_r)),
+        .shin_l = root.mul(boneFrame(rig.n_shin_l)),
+        .shin_r = root.mul(boneFrame(rig.n_shin_r)),
+    }, design, accent, carrying);
     return res;
 }
 
@@ -458,44 +511,4 @@ fn boneFrame(node: usize) Mat4 {
     const back = fwd.scale(-1);
     const right = up.cross(back).norm();
     return Mat4.basis(right, up, back, pos(g));
-}
-
-fn buildGear(rig: *const Rig, b: *mesh.Builder, root: Mat4, accent: [3]f32, carrying: bool) void {
-    const plate: mesh.Surface = .{ .color = mesh.hex(0x4A5058), .material = .painted, .roughness = 0.42, .metal = 0.3 };
-    const dark: mesh.Surface = .{ .color = mesh.hex(0x24272C), .material = .rubber, .roughness = 0.6 };
-    const helmet: mesh.Surface = .{ .color = mesh.hex(0x5A616B), .material = .painted, .roughness = 0.32, .metal = 0.35 };
-    const acc: mesh.Surface = .{ .color = accent, .material = .painted, .roughness = 0.4, .metal = 0.15 };
-    const glow: mesh.Surface = .{ .color = accent, .material = .emissive };
-    const saved = b.xf;
-    defer b.xf = saved;
-
-    // helmet + visor
-    b.xf = root.mul(boneFrame(rig.n_head));
-    b.roundBox(V(0, 0.13, 0.01), V(0.115, 0.1, 0.125), 0.095, helmet, 2);
-    b.roundBox(V(0, 0.095, -0.112), V(0.088, 0.024, 0.016), 0.014, glow, 1);
-    b.roundBox(V(0, 0.05, -0.1), V(0.07, 0.035, 0.03), 0.025, dark, 1); // respirator
-    b.roundBox(V(0, 0.235, 0.02), V(0.02, 0.012, 0.075), 0.01, acc, 1); // crest
-    b.roundBox(V(0.11, 0.1, 0.0), V(0.02, 0.04, 0.04), 0.015, dark, 1); // comms
-    b.roundBox(V(-0.11, 0.1, 0.0), V(0.02, 0.04, 0.04), 0.015, dark, 1);
-
-    // chest rig
-    b.xf = root.mul(boneFrame(rig.n_chest));
-    b.roundBox(V(0, -0.02, -0.105), V(0.15, 0.13, 0.04), 0.03, plate, 2); // front plate
-    b.roundBox(V(0, 0.04, -0.148), V(0.09, 0.012, 0.006), 0.005, acc, 1); // stripe
-    b.roundBox(V(0.07, -0.12, -0.15), V(0.04, 0.045, 0.025), 0.012, dark, 1); // pouches
-    b.roundBox(V(-0.02, -0.12, -0.15), V(0.04, 0.045, 0.025), 0.012, dark, 1);
-    b.roundBox(V(0, -0.0, 0.11), V(0.14, 0.14, 0.04), 0.03, plate, 2); // back plate
-    if (carrying) {
-        b.roundBox(V(0, -0.02, 0.2), V(0.12, 0.13, 0.065), 0.03, .{ .color = mesh.hex(0x2E3236), .material = .painted, .roughness = 0.4, .metal = 0.7 }, 1);
-        b.roundBox(V(0, -0.02, 0.268), V(0.045, 0.045, 0.004), 0.003, .{ .color = .{ 1, 0.3, 0.15 }, .material = .emissive }, 1);
-    } else {
-        b.roundBox(V(0, -0.05, 0.17), V(0.1, 0.11, 0.045), 0.03, dark, 1);
-        b.roundBox(V(0, 0.02, 0.217), V(0.05, 0.007, 0.002), 0.002, glow, 1);
-    }
-
-    // shoulder pads
-    b.xf = root.mul(boneFrame(rig.n_ua_l));
-    b.roundBox(V(0, 0.04, 0), V(0.07, 0.06, 0.075), 0.045, acc, 2);
-    b.xf = root.mul(boneFrame(rig.n_ua_r));
-    b.roundBox(V(0, 0.04, 0), V(0.07, 0.06, 0.075), 0.045, acc, 2);
 }

@@ -1,6 +1,21 @@
 //! Embedded game assets. See CREDITS.md for sources and licenses.
 pub const mannequin_glb = @embedFile("characters/mannequin.glb");
 
+/// Sculpted agents (tools/agentgen), in roster order; null where an agent
+/// has not been generated yet (it falls back to the mannequin and gear).
+pub const agent_glbs = [_]?[]const u8{
+    @embedFile("characters/agents/kestrel.glb"),
+    @embedFile("characters/agents/moth.glb"),
+    @embedFile("characters/agents/basalt.glb"),
+    @embedFile("characters/agents/juniper.glb"),
+    @embedFile("characters/agents/wren.glb"),
+    @embedFile("characters/agents/vex.glb"),
+    @embedFile("characters/agents/cinder.glb"),
+    @embedFile("characters/agents/halcyon.glb"),
+    @embedFile("characters/agents/rook.glb"),
+    @embedFile("characters/agents/sable.glb"),
+};
+
 pub const Material = struct {
     albedo: []const u8,
     normal: []const u8,
