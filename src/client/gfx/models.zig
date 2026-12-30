@@ -362,9 +362,11 @@ fn sightFrame(b: *Builder, y: f32, z: f32, half_w: f32, half_h: f32) void {
     rb(b, V(-half_w, y, z), V(t, half_h, d), 0.001, s); // left post
     rb(b, V(half_w, y, z), V(t, half_h, d), 0.001, s); // right post
     rb(b, V(0, y + half_h, z), V(half_w + t, t, d), 0.001, s); // top bar
-    rb(b, V(0, y - half_h, z), V(half_w + t, t * 1.6, d * 3), 0.001, s); // base
+    // base: same inner edge thickness as the top bar so the window is
+    // centred exactly on the sight axis; the extra bulk hangs below
+    rb(b, V(0, y - half_h, z), V(half_w + t, t, d * 3), 0.001, s);
+    rb(b, V(0, y - half_h - t * 1.2, z), V(half_w + t, t * 0.8, d * 3), 0.001, s);
     rb(b, V(0, y - half_h - 0.012, z), V(0.01, 0.012, 0.022), 0.003, s); // mount
-    rb(b, V(0, y, z - 0.004), V(0.0011, 0.0011, 0.0006), 0.0004, glow(.{ 1.0, 0.15, 0.1 })); // dot
 }
 
 // ---------------------------------------------------------------------------

@@ -53,6 +53,8 @@ pub const UiState = struct {
     mouse_y: f32 = -1,
     /// aim-down-sights blend for the edge vignette
     ads_k: f32 = 0,
+    /// index into `crosshairs`
+    crosshair: u8 = 0,
     /// kill banner
     banner_t: f32 = 0,
     banner_n: u32 = 0,
@@ -249,7 +251,8 @@ pub fn draw(g: *const game.Game, ui: *UiState, view: *const View, dt: f32) void 
         textCentered(W * 0.5, H * 0.42 + 56 * S, WHITE, "SCOPED MULTIPLIER {d:.3}   (, / .)", .{ui.scoped_mult});
         textCentered(W * 0.5, H * 0.42 + 82 * S, GREY, "0.07 DEG PER COUNT   -   103 DEG HORIZONTAL FOV", .{});
         textCentered(W * 0.5, H * 0.42 + 116 * S, GREY, "CLICK TO RESUME   -   Q TO QUIT", .{});
-        keyHint(W * 0.5, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
+        keyHint(W * 0.5 - 130 * S, H * 0.42 + 150 * S, "V", "COLLECTION", .{});
+        keyHint(W * 0.5 + 110 * S, H * 0.42 + 150 * S, "X", "CROSSHAIR: {s}", .{crosshairs[@min(ui.crosshair, crosshairs.len - 1)].name});
     }
 
     // flash overlay last so it covers everything
@@ -303,28 +306,66 @@ fn drawTitle(ui: *UiState, status: []const u8) void {
     }
 }
 
+/// Crosshair profiles (pause menu: X cycles). Sizes are in UI pixels and
+/// snapped to whole device pixels so the centre never smears.
+pub const Crosshair = struct {
+    name: []const u8,
+    color: [3]f32,
+    /// centre dot size (0 = none)
+    dot: f32 = 0,
+    /// arm length (0 = no arms), gap from centre, thickness
+    len: f32 = 0,
+    gap: f32 = 0,
+    thick: f32 = 2,
+    outline: f32 = 1,
+    outline_alpha: f32 = 0.9,
+};
+
+pub const crosshairs = [_]Crosshair{
+    .{ .name = "GREEN DOT", .color = .{ 0.2, 1.0, 0.3 }, .dot = 2, .outline = 1, .outline_alpha = 1 },
+    .{ .name = "CLASSIC", .color = .{ 0.45, 1, 0.75 }, .dot = 1.6, .len = 6, .gap = 4, .thick = 1.6, .outline = 0.8, .outline_alpha = 0.55 },
+    .{ .name = "WHITE CROSS", .color = .{ 1, 1, 1 }, .len = 5, .gap = 3, .thick = 1.5, .outline = 0.8, .outline_alpha = 0.8 },
+    .{ .name = "CYAN PLUS", .color = .{ 0.0, 1, 1 }, .dot = 1.5, .len = 4, .gap = 2, .thick = 1.5, .outline = 0.8, .outline_alpha = 0.8 },
+};
+
 fn drawCrosshair(a: *const game.Agent, ui: *const UiState) void {
     const w = wpn.get(a.weapon());
     if (a.scoped and w.scopeOverlay()) return;
-    const cx = W * 0.5;
-    const cy = H * 0.5;
+    const ch = crosshairs[@min(ui.crosshair, crosshairs.len - 1)];
     // static crosshair (movement / firing error indicators off, the usual
     // competitive default) so it never hides where the first shot lands
-    const gap = 4 * S;
-    const len = 6 * S;
-    const th = @max(2, @round(1.6 * S));
-    const o = @max(1, @round(0.8 * S)); // outline
-    const c: [4]f32 = .{ 0.45, 1, 0.75, 1 };
-    const oc: [4]f32 = .{ 0, 0, 0, 0.55 };
-    const bars = [_][4]f32{
-        .{ cx + gap, cy - th * 0.5, len, th },
-        .{ cx - gap - len, cy - th * 0.5, len, th },
-        .{ cx - th * 0.5, cy + gap, th, len },
-        .{ cx - th * 0.5, cy - gap - len, th, len },
-        .{ cx - th * 0.5, cy - th * 0.5, th, th },
-    };
-    for (bars) |b| rect(b[0] - o, b[1] - o, b[2] + 2 * o, b[3] + 2 * o, oc);
-    for (bars) |b| rect(b[0], b[1], b[2], b[3], c);
+    const px = struct {
+        fn f(v: f32) f32 {
+            return if (v <= 0) 0 else @max(1, @round(v * S));
+        }
+    }.f;
+    const cx = @floor(W * 0.5);
+    const cy = @floor(H * 0.5);
+    const th = px(ch.thick);
+    const gap = px(ch.gap);
+    const len = px(ch.len);
+    const o = px(ch.outline);
+    const c: [4]f32 = .{ ch.color[0], ch.color[1], ch.color[2], 1 };
+    const oc: [4]f32 = .{ 0, 0, 0, ch.outline_alpha };
+    var bars: [5][4]f32 = undefined;
+    var n: usize = 0;
+    if (len > 0) {
+        // arms centred on the same pixel grid as the dot
+        const h0 = @floor(th * 0.5);
+        bars[0] = .{ cx + h0 + gap, cy - h0, len, th };
+        bars[1] = .{ cx - h0 - gap - len, cy - h0, len, th };
+        bars[2] = .{ cx - h0, cy + h0 + gap, th, len };
+        bars[3] = .{ cx - h0, cy - h0 - gap - len, th, len };
+        n = 4;
+    }
+    if (ch.dot > 0) {
+        const d = px(ch.dot);
+        const hd = @floor(d * 0.5);
+        bars[n] = .{ cx - hd, cy - hd, d, d };
+        n += 1;
+    }
+    if (o > 0) for (bars[0..n]) |bb| rect(bb[0] - o, bb[1] - o, bb[2] + 2 * o, bb[3] + 2 * o, oc);
+    for (bars[0..n]) |bb| rect(bb[0], bb[1], bb[2], bb[3], c);
     if (ui.hitmarker_t > 0) {
         const hc: [4]f32 = if (ui.hitmarker_head) .{ 1, 0.3, 0.2, 1 } else .{ 1, 1, 1, 1 };
         const d = 10 * S;

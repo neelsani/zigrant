@@ -288,6 +288,7 @@ fn loadSettings() void {
         const x = std.fmt.parseFloat(f32, v) catch continue;
         if (std.mem.eql(u8, k, "sens")) state.ui.sensitivity = m.clamp(x, 0.01, 10);
         if (std.mem.eql(u8, k, "scoped")) state.ui.scoped_mult = m.clamp(x, 0.01, 3);
+        if (std.mem.eql(u8, k, "crosshair")) state.ui.crosshair = @intFromFloat(m.clamp(x, 0, hud.crosshairs.len - 1));
     }
 }
 
@@ -295,7 +296,7 @@ fn saveSettings() void {
     var pb: [512]u8 = undefined;
     const path = settingsPath(&pb) orelse return;
     var buf: [2048]u8 = undefined;
-    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\n", .{ state.ui.sensitivity, state.ui.scoped_mult }) catch return).len;
+    var len = (std.fmt.bufPrint(&buf, "sens {d:.3}\nscoped {d:.3}\ncrosshair {d}\n", .{ state.ui.sensitivity, state.ui.scoped_mult, state.ui.crosshair }) catch return).len;
     for (std.enums.values(wpn.WeaponId)) |wid| {
         const si = state.loadout[@intFromEnum(wid)];
         if (si == 0) continue;
@@ -613,6 +614,10 @@ export fn frame() void {
         }
         if (keyPressed(.PERIOD)) {
             ui.scoped_mult = @min(3, ui.scoped_mult + step);
+            changed = true;
+        }
+        if (keyPressed(.X)) {
+            ui.crosshair = @intCast((ui.crosshair + 1) % hud.crosshairs.len);
             changed = true;
         }
         if (changed) saveSettings();

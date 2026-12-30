@@ -851,11 +851,13 @@ pub const Renderer = struct {
         const ads_side: f32 = -gi.sight.x;
         const ads_down: f32 = -gi.sight.y;
         const ads_ahead: f32 = gi.sight_dist + gi.sight.z;
-        const sway = 1 - k * 0.85; // steadier when aimed
+        const sway = 1 - k; // aimed: no bob, so the sight sits exactly on the crosshair
         const pos = view.eye
             .add(right.scale(lerp(hip_side, ads_side, k) + bob_x * sway))
             .add(up.scale(lerp(hip_down, ads_down, k) - drop + bob_y * sway))
             .add(fwd.scale(lerp(hip_ahead, ads_ahead, k) - kick * (1 - k * 0.6)));
+        // (kick only moves the gun along the view axis, so it can't push the
+        // sight off the crosshair)
         // inspect: bring the gun in, turn it to show the side, tilt back;
         // flourish skins add a full roll in the middle
         var ins_y: f32 = 0;
