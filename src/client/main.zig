@@ -96,6 +96,8 @@ const state = struct {
     var showcase: ?struct { agent: usize, orbit: f32, zoom: u8 } = null;
     /// ZIGRANT_DEBUG_CAM=x,y,z,yaw,pitch (degrees): a fixed title camera
     var debug_cam: ?[5]f32 = null;
+    /// screenshot aid: turn the view this many degrees at each round start
+    var debug_yaw: ?f32 = null;
     var sens_from_cli: bool = false;
     var debug_ads: bool = false;
     /// ZIGRANT_DEMO=<skin index>: autopilot footage for the README
@@ -1144,6 +1146,7 @@ export fn frame() void {
                 state.last_round = g.round;
                 state.yaw = net.pred.yaw;
                 state.pitch = net.pred.pitch;
+                if (state.debug_yaw) |dy| state.yaw = m.wrapAngle(state.yaw + dy * std.math.pi / 180.0);
                 if (!me.alive) {
                     state.yaw = me.yaw;
                     state.pitch = me.pitch;
@@ -1476,6 +1479,7 @@ pub fn main(init_: std.process.Init) !void {
         render.agent_design_offset = ai;
     }
     if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
+    if (getenv("ZIGRANT_DEBUG_YAW")) |v| state.debug_yaw = std.fmt.parseFloat(f32, std.mem.span(v)) catch null;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
         // screenshot aid: buy the named weapon and hold aim
         state.debug_ads = true;

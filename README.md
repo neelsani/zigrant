@@ -228,6 +228,8 @@ Debug views for looking at the art (desktop build):
 | `ZIGRANT_DEBUG_CAM=x,y,z,yaw°,pitch°` | a fixed camera anywhere on the map |
 | `ZIGRANT_DEBUG_WEAPON=<id>` | that weapon's first-person model (with `ZIGRANT_AUTOSTART=1`) |
 | `ZIGRANT_DEBUG_SWING=1` | repeat the knife swing |
+| `ZIGRANT_DEBUG_ADS=<weapon>` | buy that weapon and hold aim (with `--practice`) |
+| `ZIGRANT_DEBUG_YAW=<degrees>` | turn the view this far at each round start |
 
 ## How it works
 
