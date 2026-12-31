@@ -174,15 +174,15 @@ class Head:
         # pushing forward
         lw = 0.0235 * f["lips"]
         lips = Union([
-            Ellipsoid(v(0, 1.6495, 0.0935), (lw, 0.0064 if not female else 0.0074, 0.0088)),
-            *(Ellipsoid(v(s * lw * 0.4, 1.6505, 0.0935), (lw * 0.5, 0.0058, 0.0085)) for s in (-1, 1)),  # cupid's bow
-            Ellipsoid(v(0, 1.639, 0.0915), (lw * 0.8, 0.0078 if not female else 0.009, 0.0092)),
+            Ellipsoid(v(0, 1.6495, 0.0905), (lw, 0.0064 if not female else 0.0074, 0.0078)),
+            *(Ellipsoid(v(s * lw * 0.4, 1.6505, 0.0905), (lw * 0.5, 0.0058, 0.0075)) for s in (-1, 1)),  # cupid's bow
+            Ellipsoid(v(0, 1.639, 0.0885), (lw * 0.8, 0.0078 if not female else 0.009, 0.0082)),
             Cone(v(0, 1.665, 0.102), v(0, 1.655, 0.104), 0.004, 0.005),  # philtrum
         ], 0.006)
         head = Union([head, lips], 0.006)
-        head = Sub(head, Capsule(v(-lw * 1.02, 1.645, 0.1015), v(lw * 1.02, 1.645, 0.1015), 0.0015), 0.0012)  # mouth line
+        head = Sub(head, Capsule(v(-lw * 1.02, 1.645, 0.0975), v(lw * 1.02, 1.645, 0.0975), 0.0015), 0.0012)  # mouth line
         for s in (-1, 1):  # corner dimples
-            head = Sub(head, Sphere(v(s * lw * 1.04, 1.6455, 0.091), 0.0024), 0.002)
+            head = Sub(head, Sphere(v(s * lw * 1.04, 1.6455, 0.0885), 0.0024), 0.002)
         # ears
         for s in (-1, 1):
             ear = Ellipsoid(v(s * 0.08, 1.706, -0.008), (0.009, 0.026, 0.016), rot_xyz(0, s * 0.3, 0))

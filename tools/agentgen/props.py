@@ -8,7 +8,7 @@ import sys, time
 import numpy as np
 import glb
 from build import Layer, extract, decimate, cut_layers, gradient, ambient, cavity, MATERIALS, POS_C, smoothstep
-from sdf import F, v, Sphere, Ellipsoid, Capsule, Cone, Box, Union, Sub, Inter, Plane, Offset, Displace, fbm, vnoise, rot_xyz
+from sdf import F, v, Sphere, Ellipsoid, Capsule, Cone, Box, Torus, Union, Sub, Inter, Plane, Offset, Displace, fbm, vnoise, rot_xyz
 from designs import painter, glow_paint, hs, hx
 
 PROP_C = np.array([0.0, 0.0, -0.1], F)
@@ -285,9 +285,11 @@ def make_vesper():
     return Prop("vesper", L, (-0.1, -0.2, -0.53), (0.1, 0.14, 0.25), 0.0007, 110000)
 
 
-def pump_hands(zc):
-    """Right hand on the grip; left hand cupping the pump from below."""
+def pump_hands(zc, dy=0.0):
+    """Right hand on the grip; left hand cupping the pump from below
+    (`dy` raises it for a higher fore-end)."""
     right, _, _ = rifle_hands()
+    zc0 = zc
     palm = Ellipsoid(v(-0.01, -0.02, zc + 0.01), (0.03, 0.017, 0.045), rot_xyz(0, 0.25, 0.35))
     fingers = []
     for i, dz in enumerate((-0.03, -0.008, 0.014, 0.034)):
@@ -295,7 +297,11 @@ def pump_hands(zc):
         fingers.append(finger(v(0.014, -0.034, zc + dz), v(0.032, -0.01, zc + dz - 0.004), v(0.03, 0.014, zc + dz - 0.006), r0, r0 * 0.82))
     thumb = finger(v(-0.03, -0.02, zc + 0.03), v(-0.033, 0.006, zc), v(-0.028, 0.024, zc - 0.03), 0.0115, 0.009)
     left = Union([palm, *fingers, thumb], 0.008)
-    cuffs = Union([Capsule(v(0.03, -0.075, 0.09), v(0.035, -0.09, 0.15), 0.034), Capsule(v(-0.045, -0.045, zc + 0.05), v(-0.07, -0.07, zc + 0.11), 0.034)], 0.004)
+    cuffs_l = Capsule(v(-0.045, -0.045, zc + 0.05), v(-0.07, -0.07, zc + 0.11), 0.034)
+    if dy:
+        from sdf import Translate
+        left, cuffs_l = Translate(left, v(0, dy, 0)), Translate(cuffs_l, v(0, dy, 0))
+    cuffs = Union([Capsule(v(0.03, -0.075, 0.09), v(0.035, -0.09, 0.15), 0.034), cuffs_l], 0.004)
     return right, left, cuffs
 
 
@@ -423,7 +429,255 @@ def make_longshot():
     return Prop("longshot", L, (-0.1, -0.16, -1.01), (0.1, 0.17, 0.33), 0.0009, 140000)
 
 
-PROPS = {"sting": make_sting, "halberd": make_halberd, "vesper": make_vesper, "breaker": make_breaker, "longshot": make_longshot}
+def common_lower():
+    """Grip, stippled grip panels, trigger guard and trigger shared by the
+    long guns (grip at the origin)."""
+    grip = Box(v(0, -0.05, 0.012), (0.0155, 0.052, 0.022), 0.008, rot_xyz(0.28, 0, 0))
+    gripsides = Union([Inter([Offset(grip, 0.0008), hs((sx, 0, 0), 0.01), hs((0, 1, 0), -0.09), hs((0, -1, 0), 0.0)], 0.001) for sx in (-1, 1)], 0)
+    gripsides = Displace(gripsides, lambda p: (vnoise(p * 2200) - 0.5) * 0.0005)
+    guardt = Sub(Box(v(0, 0.0, -0.03), (0.008, 0.017, 0.032), 0.008), Box(v(0, 0.002, -0.028), (0.01, 0.012, 0.025), 0.006), 0.002)
+    guardt = Inter([guardt, hs((0, -1, 0), -0.014)], 0.001)
+    trigger = Capsule(v(0, 0.01, -0.024), v(0, -0.006, -0.028), 0.0028)
+    return grip, gripsides, guardt, trigger
+
+
+def mason():
+    """Zigrant's burst rifle: a squared shell with a raised top spine that
+    carries the sights, a short handguard with an open window over the
+    barrel, a straight magazine, a fixed stock with a cheek step and a
+    three-dot burst indicator."""
+    graphite, cream, steel = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+    shell = Box(v(0, 0.045, -0.1), (0.024, 0.044, 0.19), 0.01)
+    shell = Sub(shell, Box(v(0, 0.0, -0.13), (0.016, 0.012, 0.028), 0.003), 0.002)  # magwell
+    shell = Sub(shell, Box(v(0.024, 0.055, -0.03), (0.004, 0.009, 0.03), 0.002), 0.0015)  # port
+    spine = Box(v(0, 0.098, -0.14), (0.012, 0.01, 0.2), 0.004)
+    for i in range(6):
+        spine = Sub(spine, Box(v(0, 0.098, -0.3 + i * 0.05), (0.016, 0.005, 0.012), 0.002), 0.001)  # spine cut-outs
+    guard = Box(v(0, 0.045, -0.37), (0.022, 0.03, 0.09), 0.008)
+    for sx in (-1, 1):
+        guard = Sub(guard, Box(v(sx * 0.022, 0.05, -0.37), (0.008, 0.012, 0.06), 0.005), 0.002)  # window
+    barrel = Cone(v(0, 0.05, -0.28), v(0, 0.05, -0.58), 0.0105, 0.0105)
+    comp = Sub(Box(v(0, 0.05, -0.56), (0.0135, 0.0135, 0.022), 0.004), Capsule(v(0, 0.05, -0.62), v(0, 0.05, -0.54), 0.006), 0.001)
+    comp = Sub(comp, Box(v(0, 0.064, -0.56), (0.004, 0.004, 0.012), 0.001), 0.0008)
+    mag = Union([Box(v(0, -0.04, -0.135), (0.0125, 0.05, 0.024), 0.005), Box(v(0, -0.093, -0.135), (0.014, 0.008, 0.027), 0.004)], 0.004)
+    grip, gripsides, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.045, 0.13), (0.02, 0.035, 0.05), 0.008), Box(v(0, 0.035, 0.22), (0.02, 0.055, 0.05), 0.012)], 0.012)
+    cheek = Box(v(0, 0.084, 0.215), (0.017, 0.01, 0.045), 0.005)
+    butt = Box(v(0, 0.035, 0.275), (0.021, 0.058, 0.008), 0.005)
+    sights = Union([Box(v(0, 0.118, -0.03), (0.01, 0.012, 0.012), 0.003), Box(v(0, 0.116, -0.42), (0.007, 0.013, 0.005), 0.002)], 0)
+    sights = Sub(sights, Union([Capsule(v(0, 0.122, -0.06), v(0, 0.122, 0.0), 0.0055), Box(v(0, 0.124, -0.42), (0.0028, 0.01, 0.01))], 0), 0.001)
+    dots = Union([Sphere(v(0.0245, 0.07, 0.02 + i * 0.012), 0.0024) for i in range(3)], 0)
+    light = Inter([Offset(guard, 0.0004), hs((0, 1, 0), 0.068), hs((0, -1, 0), -0.072), hs((0, 0, 1), -0.45), hs((0, 0, -1), 0.29)], 0)
+    return [
+        Layer("shell", Union([shell, stock], 0.004), "metal", painter(graphite, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+        Layer("guard", Union([guard, cheek], 0), "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+        Layer("steel", Union([barrel, comp, spine, sights], 0.0015), "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("polymer", Union([mag, grip, guardt, butt], 0.003), "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+        Layer("grip panels", gripsides, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+        Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+        Layer("dots", dots, "emissive", glow_paint(0x46E0FF)),
+        Layer("light", light, "emissive", glow_paint(0x46E0FF)),
+    ]
+
+
+def make_mason():
+    right, left, cuffs = rifle_hands()
+    # rifle_hands puts the left hand at z -0.33; the Mason's support is -0.3
+    L = mason() + glove_layers(right, left, cuffs)
+    return Prop("mason", L, (-0.1, -0.16, -0.6), (0.1, 0.15, 0.3), 0.0008, 120000)
+
+
+def mistral():
+    """Zigrant's suppressed rifle: a slim receiver with a rounded top, a
+    long ribbed integral suppressor sleeve, a low sight rail and a strut
+    stock."""
+    graphite, cream, steel = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+    recv = Union([Box(v(0, 0.035, -0.08), (0.021, 0.035, 0.17), 0.006),
+                  Capsule(v(0, 0.062, -0.24), v(0, 0.062, 0.07), 0.02)], 0.01)
+    recv = Inter([recv, hs((0, -1, 0), -0.085)], 0.004)
+    recv = Sub(recv, Box(v(0, 0.0, -0.13), (0.016, 0.012, 0.028), 0.003), 0.002)
+    recv = Sub(recv, Box(v(0.021, 0.05, -0.03), (0.004, 0.009, 0.03), 0.002), 0.0015)
+    sleeve = Cone(v(0, 0.052, -0.3), v(0, 0.052, -0.78), 0.02, 0.019)
+    for i in range(11):
+        sleeve = Sub(sleeve, Torus(v(0, 0.052, -0.36 - i * 0.034), (0, 0, 1), 0.021, 0.0028), 0.0012)
+    endcap = Sub(Cone(v(0, 0.052, -0.775), v(0, 0.052, -0.79), 0.0205, 0.0185), Capsule(v(0, 0.052, -0.82), v(0, 0.052, -0.76), 0.005), 0.001)
+    rail = Box(v(0, 0.088, -0.12), (0.009, 0.004, 0.14), 0.0015)
+    mag = Union([Box(v(0, -0.045, -0.14), (0.012, 0.055, 0.022), 0.005, rot_xyz(-0.22, 0, 0)), Box(v(0, -0.103, -0.125), (0.0135, 0.008, 0.025), 0.004, rot_xyz(-0.22, 0, 0))], 0.004)
+    grip, gripsides, guardt, trigger = common_lower()
+    stock = Union([Capsule(v(0, 0.065, 0.06), v(0, 0.06, 0.25), 0.008), Capsule(v(0, 0.01, 0.06), v(0, 0.0, 0.25), 0.007),
+                   Capsule(v(0, 0.06, 0.25), v(0, 0.0, 0.25), 0.008)], 0.004)
+    butt = Box(v(0, 0.03, 0.262), (0.019, 0.05, 0.008), 0.005)
+    sights = Union([Box(v(0, 0.098, -0.02), (0.01, 0.011, 0.012), 0.003), Box(v(0, 0.098, -0.2), (0.007, 0.013, 0.005), 0.002)], 0)
+    sights = Sub(sights, Union([Capsule(v(0, 0.103, -0.05), v(0, 0.103, 0.01), 0.005), Box(v(0, 0.106, -0.2), (0.0028, 0.01, 0.01))], 0), 0.001)
+    light = Inter([Offset(recv, 0.0004), hs((0, 1, 0), 0.042), hs((0, -1, 0), -0.046), hs((0, 0, 1), -0.24), hs((0, 0, -1), 0.04)], 0)
+    return [
+        Layer("receiver", Union([recv, stock], 0.004), "metal", painter(graphite, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+        Layer("sleeve", sleeve, "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+        Layer("steel", Union([endcap, rail, sights], 0.0015), "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("polymer", Union([mag, grip, guardt, butt], 0.003), "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+        Layer("grip panels", gripsides, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+        Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+        Layer("light", light, "emissive", glow_paint(0x46E0FF)),
+    ]
+
+
+def make_mistral():
+    right, left, cuffs = rifle_hands()
+    return Prop("mistral", mistral() + glove_layers(right, left, cuffs), (-0.1, -0.16, -0.8), (0.1, 0.15, 0.29), 0.0008, 130000)
+
+
+def thresher():
+    """Zigrant's auto shotgun: a tall boxy body, a short wide barrel
+    shroud, a round drum magazine with a cream face and a cyan round
+    counter, a vertical foregrip and a solid stock."""
+    graphite, cream, steel = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+    body = Box(v(0, 0.035, -0.11), (0.026, 0.047, 0.17), 0.01)
+    for sx in (-1, 1):
+        body = Sub(body, Box(v(sx * 0.029, 0.082, -0.11), (0.012, 0.012, 0.19), 0, rot_xyz(0, 0, sx * 0.785)), 0.002)
+    body = Sub(body, Box(v(0.026, 0.05, -0.04), (0.004, 0.012, 0.035), 0.003), 0.0015)
+    shroud = Box(v(0, 0.05, -0.42), (0.024, 0.026, 0.15), 0.01)
+    for i in range(5):
+        for sx in (-1, 1):
+            shroud = Sub(shroud, Box(v(sx * 0.024, 0.05, -0.32 - i * 0.045), (0.006, 0.014, 0.012), 0.005), 0.0015)
+    bore = Capsule(v(0, 0.05, -0.62), v(0, 0.05, -0.55), 0.0105)
+    shroud = Sub(shroud, bore, 0.001)
+    drum_c = v(0, -0.045, -0.15)
+    drum = Cone(drum_c + v(-0.03, 0, 0), drum_c + v(0.03, 0, 0), 0.058, 0.058)
+    drum = Sub(drum, Union([Torus(drum_c + v(sx * 0.03, 0, 0), (1, 0, 0), 0.044, 0.0035) for sx in (-1, 1)], 0), 0.0015)
+    face = Inter([Offset(drum, 0.0004), hs((1, 0, 0), 0.026)], 0.0)
+    face = Sub(face, Sphere(drum_c + v(0.032, 0, 0), 0.02), 0.002)
+    counter = Union([Sphere(drum_c + v(0.031, np.sin(a) * 0.036, np.cos(a) * 0.036), 0.0028) for a in np.linspace(0.3, 2.2, 6)], 0)
+    hub = Cone(drum_c + v(0.02, 0, 0), drum_c + v(0.034, 0, 0), 0.012, 0.01)
+    fgrip = Union([Capsule(v(0, 0.01, -0.33), v(0, -0.09, -0.325), 0.0135), Box(v(0, -0.098, -0.325), (0.016, 0.006, 0.018), 0.004)], 0.004)
+    for i in range(4):
+        fgrip = Sub(fgrip, Box(v(0, -0.02 - i * 0.02, -0.343), (0.02, 0.0028, 0.004), 0.001), 0.0008)
+    grip, gripsides, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.035, 0.12), (0.021, 0.035, 0.05), 0.008), Box(v(0, 0.025, 0.22), (0.021, 0.055, 0.055), 0.012, rot_xyz(0.1, 0, 0))], 0.012)
+    butt = Box(v(0, 0.022, 0.281), (0.022, 0.06, 0.008), 0.005, rot_xyz(0.1, 0, 0))
+    rail = Box(v(0, 0.087, -0.13), (0.008, 0.004, 0.14), 0.0015)
+    bead = Sphere(v(0, 0.082, -0.56), 0.0028)
+    rear = Sub(Box(v(0, 0.094, -0.01), (0.01, 0.007, 0.01), 0.002), Box(v(0, 0.1, -0.01), (0.0025, 0.006, 0.02)), 0.0008)
+    light = Inter([Offset(body, 0.0004), hs((0, 1, 0), 0.052), hs((0, -1, 0), -0.056), hs((0, 0, 1), -0.26), hs((0, 0, -1), 0.06)], 0)
+    return [
+        Layer("body", Union([body, stock], 0.004), "metal", painter(graphite, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+        Layer("shroud", shroud, "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("drum", drum, "rubber", painter(0x2A2C30, 0.6, 0.02, 30, 0.1, 0.3, wear=0.25)),
+        Layer("drum face", face, "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+        Layer("hub", Union([hub, rail, rear], 0.0015), "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4)),
+        Layer("polymer", Union([grip, guardt, butt, fgrip], 0.003), "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+        Layer("grip panels", gripsides, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+        Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+        Layer("bead", bead, "emissive", glow_paint(0xFFB040)),
+        Layer("counter", counter, "emissive", glow_paint(0x46E0FF)),
+        Layer("light", light, "emissive", glow_paint(0x46E0FF)),
+    ]
+
+
+def make_thresher():
+    right, left, cuffs = smg_hands(-0.325)
+    return Prop("thresher", thresher() + glove_layers(right, left, cuffs), (-0.1, -0.2, -0.6), (0.1, 0.14, 0.3), 0.0008, 130000)
+
+
+def needle():
+    """Zigrant's light sniper: a slim action with a bolt handle and a cyan
+    knob, a fluted cream barrel sleeve, a compact scope with one turret and
+    a skeletonised cream stock."""
+    graphite, cream, steel = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+    action = Union([Capsule(v(0, 0.055, -0.2), v(0, 0.055, 0.05), 0.019), Box(v(0, 0.025, -0.08), (0.019, 0.028, 0.14), 0.006)], 0.008)
+    action = Sub(action, Box(v(0.019, 0.06, -0.02), (0.005, 0.008, 0.035), 0.002), 0.0015)
+    bolt = Union([Capsule(v(0.012, 0.06, 0.03), v(0.045, 0.045, 0.045), 0.0045)], 0)
+    knob = Sphere(v(0.048, 0.044, 0.046), 0.008)
+    sleeve = Cone(v(0, 0.055, -0.22), v(0, 0.055, -0.62), 0.016, 0.0135)
+    for i in range(8):
+        a_ = i / 8 * np.pi * 2
+        sleeve = Sub(sleeve, Capsule(v(np.cos(a_) * 0.0165, 0.055 + np.sin(a_) * 0.0165, -0.26), v(np.cos(a_) * 0.0145, 0.055 + np.sin(a_) * 0.0145, -0.58), 0.003), 0.001)
+    barrel = Cone(v(0, 0.055, -0.6), v(0, 0.055, -0.86), 0.009, 0.0085)
+    crown = Sub(Cone(v(0, 0.055, -0.84), v(0, 0.055, -0.865), 0.012, 0.012), Capsule(v(0, 0.055, -0.9), v(0, 0.055, -0.83), 0.0045), 0.001)
+    sc_y, sc_z = 0.118, -0.06
+    scope = Union([Cone(v(0, sc_y, sc_z + 0.08), v(0, sc_y, sc_z - 0.08), 0.0135, 0.0135),
+                   Cone(v(0, sc_y, sc_z + 0.08), v(0, sc_y, sc_z + 0.11), 0.015, 0.016),
+                   Cone(v(0, sc_y, sc_z - 0.08), v(0, sc_y, sc_z - 0.14), 0.015, 0.02)], 0.005)
+    scope = Sub(scope, Capsule(v(0, sc_y, sc_z - 0.16), v(0, sc_y, sc_z - 0.135), 0.017), 0.002)
+    turret_base = Cone(v(0, sc_y, sc_z), v(0, sc_y + 0.015, sc_z), 0.008, 0.008)
+    turret = Cone(v(0, sc_y + 0.014, sc_z), v(0, sc_y + 0.024, sc_z), 0.0095, 0.0088)
+    rings = Union([Box(v(0, 0.088, sc_z + z), (0.012, 0.018, 0.006), 0.003) for z in (-0.05, 0.05)], 0)
+    lensring = Sub(Cone(v(0, sc_y, sc_z - 0.138), v(0, sc_y, sc_z - 0.141), 0.0195, 0.0195), Capsule(v(0, sc_y, sc_z - 0.2), v(0, sc_y, sc_z - 0.1), 0.0172), 0)
+    lens = Cone(v(0, sc_y, sc_z - 0.133), v(0, sc_y, sc_z - 0.136), 0.0172, 0.0172)
+    mag = Box(v(0, -0.02, -0.1), (0.014, 0.03, 0.03), 0.005)
+    grip, gripsides, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.035, 0.13), (0.019, 0.03, 0.06), 0.008), Box(v(0, 0.02, 0.24), (0.019, 0.058, 0.07), 0.012, rot_xyz(0.08, 0, 0))], 0.012)
+    stock = Sub(stock, Box(v(0, 0.02, 0.235), (0.03, 0.03, 0.04), 0.014, rot_xyz(0.08, 0, 0)), 0.003)
+    stock = Sub(stock, Box(v(0, 0.0, 0.16), (0.03, 0.022, 0.025), 0.012, rot_xyz(0.28, 0, 0)), 0.003)
+    butt = Box(v(0, 0.018, 0.316), (0.02, 0.062, 0.008), 0.005, rot_xyz(0.08, 0, 0))
+    light = Inter([Offset(action, 0.0004), hs((0, 1, 0), 0.03), hs((0, -1, 0), -0.034), hs((0, 0, 1), -0.2), hs((0, 0, -1), 0.04)], 0)
+    return [
+        Layer("action", Union([action, bolt], 0.003), "metal", painter(graphite, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+        Layer("stock", stock, "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+        Layer("sleeve", sleeve, "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+        Layer("scope", Union([scope, rings, turret_base], 0.003), "metal", painter(0x33363C, 0.35, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("turret", turret, "metal", painter(cream, 0.45, 0.02, 30, 0.1, 0.3)),
+        Layer("steel", Union([barrel, crown], 0.0015), "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("polymer", Union([mag, grip, guardt, butt], 0.003), "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+        Layer("grip panels", gripsides, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+        Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+        Layer("lens", lens, "eye", painter(0x0E2A3A, 0.05, 0.0, 1, 0, 0)),
+        Layer("glow", Union([knob, lensring], 0), "emissive", glow_paint(0x46E0FF)),
+        Layer("light", light, "emissive", glow_paint(0x46E0FF)),
+    ]
+
+
+def make_needle():
+    right, left, cuffs = pump_hands(-0.4, 0.035)
+    return Prop("needle", needle() + glove_layers(right, left, cuffs), (-0.1, -0.16, -0.88), (0.1, 0.16, 0.33), 0.0008, 130000)
+
+
+def rumble():
+    """Zigrant's light machine gun: a long receiver with a raised feed
+    cover, a cream ammo box hung on the left side, a top carry handle, a
+    perforated barrel jacket and a folded bipod."""
+    graphite, cream, steel = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+    recv = Box(v(0, 0.045, -0.1), (0.027, 0.045, 0.2), 0.008)
+    cover = Box(v(0, 0.094, -0.11), (0.024, 0.01, 0.12), 0.006)
+    for i in range(5):
+        cover = Sub(cover, Box(v(0, 0.104, -0.2 + i * 0.045), (0.028, 0.003, 0.008), 0.0015), 0.001)
+    handle = Union([Capsule(v(0, 0.125, -0.2), v(0, 0.125, -0.06), 0.008), Capsule(v(0, 0.1, -0.2), v(0, 0.125, -0.2), 0.007), Capsule(v(0, 0.1, -0.06), v(0, 0.125, -0.06), 0.007)], 0.004)
+    box_ = Box(v(-0.06, -0.035, -0.13), (0.034, 0.05, 0.05), 0.008)
+    box_ = Sub(box_, Box(v(-0.095, -0.035, -0.13), (0.004, 0.035, 0.035), 0.004), 0.0015)
+    chute = Box(v(-0.03, 0.025, -0.13), (0.012, 0.012, 0.03), 0.004)
+    jacket = Cone(v(0, 0.052, -0.3), v(0, 0.052, -0.7), 0.02, 0.02)
+    for i in range(7):
+        for a_ in (0.0, np.pi):
+            jacket = Sub(jacket, Capsule(v(np.cos(a_) * 0.021, 0.052, -0.34 - i * 0.05), v(np.cos(a_) * 0.021, 0.052, -0.36 - i * 0.05), 0.0055), 0.0012)
+    barrel = Cone(v(0, 0.052, -0.68), v(0, 0.052, -0.78), 0.011, 0.011)
+    hider = Sub(Box(v(0, 0.052, -0.765), (0.014, 0.014, 0.02), 0.005), Capsule(v(0, 0.052, -0.8), v(0, 0.052, -0.74), 0.006), 0.001)
+    bipod = Union([Capsule(v(sx * 0.012, 0.022, -0.6), v(sx * 0.012, 0.024, -0.44), 0.0045) for sx in (-1, 1)] +
+                  [Box(v(0, 0.028, -0.605), (0.017, 0.008, 0.01), 0.003)], 0.002)
+    grip, gripsides, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.04, 0.14), (0.022, 0.035, 0.05), 0.008), Box(v(0, 0.03, 0.23), (0.022, 0.06, 0.05), 0.012)], 0.012)
+    butt = Box(v(0, 0.03, 0.285), (0.023, 0.064, 0.008), 0.005)
+    sights = Union([Box(v(0, 0.112, -0.0), (0.01, 0.012, 0.012), 0.003), Box(v(0, 0.088, -0.66), (0.006, 0.016, 0.005), 0.002)], 0)
+    sights = Sub(sights, Union([Capsule(v(0, 0.12, -0.03), v(0, 0.12, 0.03), 0.0055), Box(v(0, 0.1, -0.66), (0.0028, 0.01, 0.01))], 0), 0.001)
+    light = Inter([Offset(recv, 0.0004), hs((0, 1, 0), 0.028), hs((0, -1, 0), -0.032), hs((0, 0, 1), -0.28), hs((0, 0, -1), 0.06)], 0)
+    counter = Union([Sphere(v(-0.0955, -0.07 + i * 0.012, -0.13), 0.0026) for i in range(5)], 0)
+    return [
+        Layer("receiver", Union([recv, stock, cover], 0.004), "metal", painter(graphite, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+        Layer("box", Union([box_, chute], 0.004), "rubber", painter(cream, 0.6, 0.02, 25, 0.1, 0.35, wear=0.25)),
+        Layer("steel", Union([jacket, barrel, hider, bipod, handle, sights], 0.0015), "metal", painter(steel, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+        Layer("polymer", Union([grip, guardt, butt], 0.003), "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+        Layer("grip panels", gripsides, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+        Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+        Layer("counter", counter, "emissive", glow_paint(0x46E0FF)),
+        Layer("light", light, "emissive", glow_paint(0x46E0FF)),
+    ]
+
+
+def make_rumble():
+    right, left, cuffs = pump_hands(-0.36, 0.005)
+    return Prop("rumble", rumble() + glove_layers(right, left, cuffs), (-0.11, -0.16, -0.8), (0.1, 0.16, 0.3), 0.0008, 140000)
+
+
+PROPS = {"sting": make_sting, "halberd": make_halberd, "vesper": make_vesper, "breaker": make_breaker, "longshot": make_longshot, "mason": make_mason,
+         "mistral": make_mistral, "thresher": make_thresher, "needle": make_needle, "rumble": make_rumble}
 
 
 def build_prop(prop, out_path):

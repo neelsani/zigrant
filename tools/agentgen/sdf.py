@@ -254,6 +254,17 @@ class Inter(Node):
         return d
 
 
+class Translate(Node):
+    """A shape moved by t."""
+
+    def __init__(self, a, t):
+        self.a, self.t = a, np.asarray(t, F)
+        self.bnd = None if a.bnd is None else (a.bnd[0] + self.t, a.bnd[1])
+
+    def eval(self, p):
+        return self.a(p - self.t)
+
+
 class Offset(Node):
     """Grow (r > 0) or shrink a shape; r may be a function of p."""
 

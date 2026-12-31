@@ -7,6 +7,11 @@ pub const prop_halberd = @embedFile("props/halberd.glb");
 pub const prop_vesper = @embedFile("props/vesper.glb");
 pub const prop_breaker = @embedFile("props/breaker.glb");
 pub const prop_longshot = @embedFile("props/longshot.glb");
+pub const prop_mason = @embedFile("props/mason.glb");
+pub const prop_mistral = @embedFile("props/mistral.glb");
+pub const prop_thresher = @embedFile("props/thresher.glb");
+pub const prop_needle = @embedFile("props/needle.glb");
+pub const prop_rumble = @embedFile("props/rumble.glb");
 
 /// Sculpted agents (tools/agentgen), in roster order; null where an agent
 /// has not been generated yet (it falls back to the mannequin and gear).

@@ -507,6 +507,11 @@ pub const Renderer = struct {
             .{ .vesper, assets.prop_vesper },
             .{ .breaker, assets.prop_breaker },
             .{ .longshot, assets.prop_longshot },
+            .{ .mason, assets.prop_mason },
+            .{ .mistral, assets.prop_mistral },
+            .{ .thresher, assets.prop_thresher },
+            .{ .needle, assets.prop_needle },
+            .{ .rumble, assets.prop_rumble },
         };
         for (sculpted) |sp| {
             if (gltf.loadPropMesh(rig_arena.allocator(), sp[1])) |pm| {

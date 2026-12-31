@@ -109,8 +109,10 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
             sw = np.clip(jaw + mus, 0, 1) * stubble * (0.7 + 0.3 * vnoise(P * 900))
             c = c * (1 - sw[:, None] * 0.55) + brow_col * sw[:, None] * 0.55
         if freckles:
-            fz = (1 - smoothstep(0.0, 0.035, np.linalg.norm(P - np.array([0, 1.69, 0.095], F), axis=1) - 0.015)) * smoothstep(0.6, 0.8, vnoise(P * 260))
-            c *= (1 - fz * freckles)[:, None]
+            # sparse, warm and soft: finer noise than ~3 vertex spacings
+            # turns into blotches
+            fz = (1 - smoothstep(0.0, 0.03, np.linalg.norm(P - np.array([0, 1.69, 0.095], F), axis=1) - 0.012)) * smoothstep(0.68, 0.85, vnoise(P * 150))
+            c = c * (1 - fz * freckles * 0.6)[:, None] + np.array([0.55, 0.28, 0.16], F) * (fz * freckles * 0.35)[:, None]
         c *= (0.6 + 0.4 * AO)[:, None]
         return np.clip(c, 0, 1), np.full(len(P), 0.55, F) - 0.15 * lw
 
@@ -740,7 +742,10 @@ def belt(body, y0=0.955, y1=0.99, t=0.018):
 
 
 def hair_style(head, style, seed=0):
-    """Common hairstyles built from a cap and swept clumps."""
+    """Common hairstyles: a cap, then sculpted locks (flattened, tapered
+    ribbons) along each style's flow."""
+    def swept(roots, flow, length, r0, r1, lift, seed=0, k=0.01):
+        return locks(roots, flow, length, w0=r0 + 0.003, lift=lift + 0.15, seed=seed, k=0.007, thick=0.42, curl=0.15)
     if style == "none":
         return None
     if style == "buzz":
@@ -935,7 +940,7 @@ def cinder(J):
 
 
 def halcyon(J):
-    body, head, L = standard(J, True, dict(jaw=0.95, chin=1.0, nose=0.95, eye=1.02, cheek=1.15, lips=1.08), 0x4E3426, 0xD0D4DA, 0x3AA0A8, "long", 0xE6E8EC, 0xFFFFFF, lip=0x6A3A34, seed=71)
+    body, head, L = standard(J, True, dict(jaw=0.95, chin=1.0, nose=0.95, eye=1.02, cheek=1.15, lips=1.08), 0x7A5038, 0xD0D4DA, 0x3AA0A8, "long", 0xE6E8EC, 0xFFFFFF, lip=0x6A3A34, seed=71)
     white, teal = 0xE8EAEC, 0x2E7F86
     coat = Union([jacket(body, 0.014, 0.97, 0.69, 0.006), coat_tails(body, 0.99, 0.38, 0.08)], 0.01)
     col = collar(0.085, 0.078, 0.012, 0.016)
