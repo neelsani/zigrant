@@ -462,7 +462,8 @@ def kestrel(J):
     hair = Union([hair_cap(head, 1.775, 1.63, 0.0025),
                   hair_mass(1.79, 1.7, 0.008, 1.74, 0.012),
                   locks(roots, lambda p: (p[0] * 0.6, 0.35, -1.0), 0.085, 0.02, 0.28, seed=3, k=0.007),
-                  locks(scalp_points(14, 1.8, 0.03, 0.1, seed=9), lambda p: (p[0] * 0.5, 0.9, -0.5), 0.065, 0.019, 0.45, seed=9, k=0.007)], 0.008)
+                  locks(scalp_points(14, 1.8, 0.03, 0.1, seed=9), lambda p: (p[0] * 0.5, 0.9, -0.5), 0.065, 0.019, 0.45, seed=9, k=0.007),
+                  edge_wisps(1.72, 1.755, seed=3)], 0.008)
     L.append(Layer("hair", hair, "hair", hair_paint(0x2A1B14, 0x6A4A30)))
     # shell jacket: orange, panelled, high collar, cream piping
     jk = jacket(body, 0.013, 0.965, 0.69, 0.004, 0.0018)
