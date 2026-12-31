@@ -408,7 +408,7 @@ void main() {
         vec3 diff = kd * base * wrap;
         if (id == 6) {
             float band = wrap * (1.0 - smoothstep(0.0, 0.5, ndl_raw + 0.1));
-            diff += kd * base * vec3(0.55, 0.12, 0.05) * band * 0.9;
+            diff += kd * base * vec3(0.42, 0.16, 0.08) * band * 0.7; // gentler on deep skin tones
         }
         vec3 sp = spec * PI * NdL;
         if (id == 15) {
@@ -450,6 +450,9 @@ void main() {
     vec3 R = reflect(-V, n);
     vec3 env = mix(ground_col.rgb, sky_horizon.rgb, smoothstep(-0.2, 0.3, R.y));
     vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NdV, 5.0);
+    // hair: the groove walls between clumps face away at grazing angles and
+    // would mirror the sky as white lines; keep reflection on the open locks
+    if (id == 15) Fr *= 0.5 * smoothstep(0.45, 0.9, ao);
     ambient += env * Fr * ao * fog.z;
 
     // soft rim to separate characters from the background

@@ -854,7 +854,7 @@ def moth(J):
 
 
 def basalt(J):
-    body, head, L = standard(J, False, dict(jaw=1.15, chin=1.1, nose=1.1, brow=1.25, eye=0.92, cheek=1.1), 0x6B4430, 0x1A1210, 0x3A2416, "buzz", 0x1A1210, build=1.12, stubble=0.0, seed=21)
+    body, head, L = standard(J, False, dict(jaw=1.15, chin=1.1, nose=1.1, brow=1.25, eye=0.92, cheek=1.1), 0x5E4636, 0x1A1210, 0x3A2416, "buzz", 0x1A1210, build=1.12, stubble=0.0, seed=21)
     L.append(Layer("beard", beard(head), "hair", hair_paint(0x1A1210, 0x3A2A20, 0.3)))
     char, gun = 0x34363A, 0x5C6068
     # sleeveless armoured vest
@@ -950,7 +950,7 @@ def cinder(J):
 
 
 def halcyon(J):
-    body, head, L = standard(J, True, dict(jaw=0.95, chin=1.0, nose=0.95, eye=1.02, cheek=1.15, lips=1.08), 0x7A5038, 0xD0D4DA, 0x3AA0A8, "long", 0xE6E8EC, 0xFFFFFF, lip=0x6A3A34, seed=71)
+    body, head, L = standard(J, True, dict(jaw=0.95, chin=1.0, nose=0.95, eye=1.02, cheek=1.15, lips=1.08), 0x6E5444, 0xD0D4DA, 0x3AA0A8, "long", 0xE6E8EC, 0xFFFFFF, lip=0x6A3A34, seed=71)
     white, teal = 0xE8EAEC, 0x2E7F86
     coat = Union([jacket(body, 0.014, 0.97, 0.69, 0.006), coat_tails(body, 0.99, 0.38, 0.08)], 0.01)
     col = collar(0.085, 0.078, 0.012, 0.016)
