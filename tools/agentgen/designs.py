@@ -61,11 +61,12 @@ def blocking(col, side=True, band=True, yoke=None, side_top=1.37):
         ax = np.abs(P[:, 0])
         m = np.zeros(len(P), F)
         if side:
-            m = np.maximum(m, smoothstep(0.105, 0.115, ax) * (1 - smoothstep(0.2, 0.21, ax)) * (1 - smoothstep(side_top - 0.01, side_top + 0.01, P[:, 1])))
+            m = np.maximum(m, smoothstep(0.102, 0.118, ax) * (1 - smoothstep(0.197, 0.213, ax)) * (1 - smoothstep(side_top - 0.012, side_top + 0.012, P[:, 1])))
         if band:
-            m = np.maximum(m, smoothstep(0.39, 0.4, ax) * (1 - smoothstep(0.445, 0.455, ax)))
+            m = np.maximum(m, smoothstep(0.387, 0.403, ax) * (1 - smoothstep(0.442, 0.458, ax)))
         if yoke is not None:
-            m = np.maximum(m, smoothstep(yoke - 0.008, yoke + 0.008, P[:, 1]) * (ax < 0.3))
+            m = np.maximum(m, smoothstep(yoke - 0.008, yoke + 0.008, P[:, 1]) * (1 - smoothstep(0.27, 0.31, ax)))
+        # edges span ~3 vertex spacings on the 4.5 mm body mesh, else they stair-step
         return c * (1 - m[:, None]) + pc * (0.92 + 0.16 * fbm(P * 12))[:, None] * m[:, None]
     return extra
 
