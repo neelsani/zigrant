@@ -262,10 +262,10 @@ void main() {
         base *= 0.9 + 0.16 * hash12(cell + 3.0);
         if (rough < 0.5) {
             vec2 w = uv * 0.6 + vec2(fbm(uv * 0.45 + cell * 1.7), fbm(uv * 0.45 - cell * 2.3)) * 1.6;
-            float vein = 1.0 - smoothstep(0.0, 0.05, abs(fbm(w) - 0.5));
+            float vein = 1.0 - smoothstep(0.0, 0.035, abs(fbm(w) - 0.5));
             // full veins underfoot; on wall slabs only a hint (at wall
             // scale they read as noise)
-            base = mix(base, base * 1.7 + 0.015, vein * mix(0.08, 0.4, abs(gn.y)));
+            base = mix(base, base * 1.7 + 0.015, vein * mix(0.06, 0.2, abs(gn.y)));
             base *= 0.95 + 0.08 * fbm(uv * 1.3);
         } else {
             base *= 0.9 + 0.18 * fbm(uv * 0.8);
