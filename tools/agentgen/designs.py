@@ -747,9 +747,29 @@ def belt(body, y0=0.955, y1=0.99, t=0.018):
     return Inter([Offset(body.torso, t), Plane(v(0, 1, 0), y1), Plane(v(0, -1, 0), -y0)], 0.003)
 
 
+def edge_wisps(y_lo, y_hi, n=28, seed=0, length=0.032):
+    """Small, narrow locks rooted along a haircut's hairline, falling down
+    and slightly out: they break up the clean edge of the clump masses."""
+    roots = [r for r in scalp_points(n * 6, y_lo, -0.12, 0.1, seed=seed + 7) if r[1] < y_hi][:n]
+    if not roots:
+        return None
+    return locks(roots, lambda p: (p[0] * 2.0, -1.0, p[2] * 1.5), length, w0=0.009, lift=0.12,
+                 sink=0.004, jitter=0.35, seed=seed + 7, k=0.004, thick=0.4, curl=0.1)
+
+
 def hair_style(head, style, seed=0):
     """Common hairstyles: a cap, then sculpted locks (flattened, tapered
-    ribbons) along each style's flow."""
+    ribbons) along each style's flow, then fine wisps along the hairline."""
+    shape = _hair_style(head, style, seed)
+    edge = {"crop": (1.74, 1.77), "slick": (1.73, 1.76), "ponytail": (1.71, 1.745),
+            "bun": (1.71, 1.745), "long": (1.70, 1.74), "spikes": (1.74, 1.77)}.get(style)
+    if shape is None or edge is None:
+        return shape
+    w = edge_wisps(edge[0], edge[1], seed=seed)
+    return shape if w is None else Union([shape, w], 0.004)
+
+
+def _hair_style(head, style, seed=0):
     def swept(roots, flow, length, r0, r1, lift, seed=0, k=0.01):
         return locks(roots, flow, length, w0=r0 + 0.003, lift=lift + 0.15, seed=seed, k=0.007, thick=0.42, curl=0.15)
     if style == "none":
