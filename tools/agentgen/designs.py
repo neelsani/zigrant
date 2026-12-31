@@ -434,7 +434,7 @@ def blend_auto(bones, amount):
 # regions: fine grids for head and hands
 
 def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.0045):
-    r = [(np.array([-0.13, head_y, -0.15], F), np.array([0.13, 1.88, 0.15], F), 0.0017, 26000)]
+    r = [(np.array([-0.13, head_y, -0.15], F), np.array([0.13, 1.88, 0.15], F), 0.0014, 34000)]
     if hands:
         for s, L in ((1, "L"), (-1, "R")):
             wr = J["hand." + L]
