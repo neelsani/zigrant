@@ -409,7 +409,10 @@ pub const Renderer = struct {
                 c[0].pixel_format = .NONE;
                 break :blk c;
             },
-            .cull_mode = .FRONT,
+            // both faces: single-sided facade quads and open boxes would
+            // otherwise leave gaps the sun leaks through (the slope bias in
+            // shadowTerm keeps lit faces clean)
+            .cull_mode = .NONE,
             .face_winding = .CCW,
             .sample_count = 1,
             .label = "shadow",
