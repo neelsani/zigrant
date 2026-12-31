@@ -229,6 +229,12 @@
           packages = [ pkgs.zig_0_17 ]
             ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ pkgs.pkg-config ] ++ linuxLibs pkgs);
         };
+        # tools/agentgen: sculpts the agents and weapon models
+        art = pkgs.mkShell {
+          packages = [
+            (pkgs.python3.withPackages (ps: [ ps.numpy ps.scipy ps.scikit-image ps.pymeshlab ps.pillow ]))
+          ];
+        };
       });
     };
 }

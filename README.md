@@ -20,7 +20,7 @@ charge to one of two sites and plant it; defenders stop them or defuse it.
 You buy guns and shields between rounds with money from the last one, and
 every bullet is hitscan, so standing still and aiming is what wins fights.
 
-There's no engine underneath. The game is about 15k lines of Zig on top of
+There's no engine underneath. The game is about 19k lines of Zig on top of
 [sokol](https://github.com/floooh/sokol) for the window, input, GPU and audio.
 The server is authoritative and runs at 128 ticks per second, the client
 predicts your movement, and shots are checked against where enemies were on
@@ -28,8 +28,9 @@ predicts your movement, and shots are checked against where enemies were on
 (the browser and the desktop game share the same matches), or host a server
 yourself.
 
-The map, guns, sounds, HUD and font are all made for this project. The
-character rig and a handful of textures are CC0; see [CREDITS.md](CREDITS.md).
+The map, agents, guns, sounds, HUD and font are all made for this project. The
+skeleton and animations the agents are skinned to, and a handful of textures,
+are CC0; see [CREDITS.md](CREDITS.md).
 
 ## Playing
 
@@ -194,6 +195,34 @@ The canonical repository is <https://git.neels.dev/neelsani/zigrant>.
 <https://github.com/neelsani/zigrant> is a read-only mirror, so send issues
 and patches to git.neels.dev.
 
+## Art
+
+The ten agents (Kestrel, Moth, Basalt, Juniper, Wren, Vex, Cinder, Halcyon,
+Rook and Sable) and the first-person models of all 21 weapons are sculpted in
+code. `tools/agentgen` describes each one as layers of signed distance
+fields (the body, then clothes, gear, hair as flattened locks, panels and
+trims), meshes every layer with marching cubes, cuts the triangles exactly
+where one layer meets another so colour edges stay crisp, and paints each
+vertex (colour, roughness, ambient occlusion). Agents are skinned to the
+CC0 rig's skeleton and play its animations on the GPU.
+
+```sh
+nix develop .#art                      # Python with numpy, scipy, scikit-image, pymeshlab, pillow
+cd tools/agentgen
+python3 build.py ../../assets/characters/mannequin.glb ../../assets/characters/agents Kestrel Vex
+python3 pack.py ../../assets/characters/agents/*.glb    # 16-bit positions, smaller download
+python3 props.py ../../assets/props halberd sting        # weapons (PROP_FACES scales the triangle budget)
+```
+
+Debug views for looking at the art (desktop build):
+
+| Variable | |
+| --- | --- |
+| `ZIGRANT_DEBUG_AGENT=<i>,<orbit°>,<zoom 0..2>` | one agent on a turntable |
+| `ZIGRANT_DEBUG_CAM=x,y,z,yaw°,pitch°` | a fixed camera anywhere on the map |
+| `ZIGRANT_DEBUG_WEAPON=<id>` | that weapon's first-person model (with `ZIGRANT_AUTOSTART=1`) |
+| `ZIGRANT_DEBUG_SWING=1` | repeat the knife swing |
+
 ## How it works
 
 The server owns the game. Clients send their inputs 128 times a second and get
@@ -228,7 +257,8 @@ bot's slot mid-match and a player who leaves gets a bot back.
 | `src/shared/net/` | byte codec, message formats, UDP sockets |
 | `src/server/` | tick loop, client handling, and the dedicated server binary |
 | `src/client/net_client.zig` | prediction, reconciliation, interpolation |
-| `src/client/render.zig`, `gfx/` | renderer, procedural gun models, characters |
+| `src/client/render.zig`, `gfx/` | renderer, map geometry, agents, weapon models |
+| `tools/agentgen/` | the agent and weapon sculpting pipeline (Python) |
 | `src/client/hud.zig`, `audio.zig` | HUD and synthesized sound |
 | `src/client/main.zig` | window, input, settings |
 
