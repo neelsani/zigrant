@@ -254,6 +254,8 @@ pub fn build(map: *const mapmod.Map) Level {
 /// Structure on every exposed wall face: a dark reveal groove at 3 m, and
 /// a shallow pilaster at every third cell edge (6 cm proud: inside the
 /// collision tolerance, so shots and players still meet the wall plane).
+// (quads here list their corners from +tan to -tan: tan x up points into
+// the wall, so the other order would face away from the player and be culled)
 fn buildWallRhythm(b: *Builder) void {
     const pil: Surface = .{ .color = hex(0x9F9C96), .material = .cast, .roughness = 0.72 };
     const groove: Surface = .{ .color = hex(0x303236), .material = .painted, .roughness = 0.7 };
@@ -280,21 +282,29 @@ fn buildWallRhythm(b: *Builder) void {
             const fsel = hash(@divFloor(along_c, 3) * 31 + across, across * 7 + 5);
             const nch = charAt(col + d[0], row + d[1]);
             const site_face = nch == 'A' or nch == 'B';
+            // zone colour for wayfinding: A side warm, B side teal, mid slate
+            const zone: [3]f32 = if (face.x < -12) hex(0xB07A3C) else if (face.x > 12) hex(0x2F8A8C) else hex(0x5C6878);
+            const zone_dim: [3]f32 = .{ zone[0] * 0.35 + 0.3, zone[1] * 0.35 + 0.3, zone[2] * 0.35 + 0.3 };
+            if (!fixture) {
+                // a painted stripe at hip height on every plain face
+                const stripe: Surface = .{ .color = zone, .material = .painted, .roughness = 0.5 };
+                b.quad(.{ V(1.0, 1.0, 0.0035), V(-1.0, 1.0, 0.0035), V(-1.0, 1.07, 0.0035), V(1.0, 1.07, 0.0035) }, .{ .z = 1 }, stripe, 0.5);
+            }
             if (!fixture) {
                 if (site_face and fsel < 0.5) {
                     // polished stone slabs, joints every cell
                     const stone: Surface = .{ .color = hex(0x3B3C40), .material = .slab, .roughness = 0.3 };
-                    b.quad(.{ V(-0.995, 0.14, 0.002), V(0.995, 0.14, 0.002), V(0.995, 2.9, 0.002), V(-0.995, 2.9, 0.002) }, .{ .z = 1 }, stone, 0.5);
+                    b.quad(.{ V(0.995, 0.14, 0.002), V(-0.995, 0.14, 0.002), V(-0.995, 2.9, 0.002), V(0.995, 2.9, 0.002) }, .{ .z = 1 }, stone, 0.5);
                 } else if (fsel < 0.3) {
                     // ribbed graphite cladding with a sill
-                    const clad: Surface = .{ .color = hex(0x4A4E54), .material = .metal_ribbed, .roughness = 0.45, .metal = 0.35 };
+                    const clad: Surface = .{ .color = hex(0x7A7F87), .material = .metal_ribbed, .roughness = 0.62, .metal = 0.15 };
                     const sill: Surface = .{ .color = hex(0x26282C), .material = .painted, .roughness = 0.4, .metal = 0.6 };
-                    b.quad(.{ V(-1.0, 0.07, 0.002), V(1.0, 0.07, 0.002), V(1.0, 2.88, 0.002), V(-1.0, 2.88, 0.002) }, .{ .z = 1 }, clad, 0.5);
+                    b.quad(.{ V(1.0, 0.07, 0.002), V(-1.0, 0.07, 0.002), V(-1.0, 2.88, 0.002), V(1.0, 2.88, 0.002) }, .{ .z = 1 }, clad, 0.5);
                     b.box(V(-1.0, 2.88, 0), V(1.0, 2.93, 0.03), sill, null, 0, .{});
                 } else {
                     // a darker base band
-                    const base: Surface = .{ .color = hex(0x77756F), .material = .cast, .roughness = 0.8 };
-                    b.quad(.{ V(-1.0, 0.07, 0.002), V(1.0, 0.07, 0.002), V(1.0, 1.0, 0.002), V(-1.0, 1.0, 0.002) }, .{ .z = 1 }, base, 0.5);
+                    const base: Surface = .{ .color = zone_dim, .material = .cast, .roughness = 0.8 };
+                    b.quad(.{ V(1.0, 0.07, 0.002), V(-1.0, 0.07, 0.002), V(-1.0, 1.0, 0.002), V(1.0, 1.0, 0.002) }, .{ .z = 1 }, base, 0.5);
                 }
             }
             // pilasters where the cell index along the wall is a multiple of 3
