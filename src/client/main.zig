@@ -94,6 +94,8 @@ const state = struct {
     var debug_lineup: bool = false;
     /// ZIGRANT_DEBUG_AGENT=<agent>,<orbit deg>,<zoom 0..2>: one agent framed
     var showcase: ?struct { agent: usize, orbit: f32, zoom: u8 } = null;
+    /// screenshot aid for the showcase: the agent fires and hops on a loop
+    var debug_motion: bool = false;
     /// ZIGRANT_DEBUG_CAM=x,y,z,yaw,pitch (degrees): a fixed title camera
     var debug_cam: ?[5]f32 = null;
     /// screenshot aid: turn the view this many degrees at each round start
@@ -1238,6 +1240,13 @@ export fn frame() void {
             const pt = dc[4] * std.math.pi / 180.0;
             to = (Vec3{ .x = @sin(yw) * @cos(pt), .y = @sin(pt), .z = -@cos(yw) * @cos(pt) }).norm();
         }
+        if (state.showcase != null and state.debug_motion) {
+            // fire ~3 times a second (the kick follows the synced recoil)
+            // and leave the ground for half a second every two
+            const a = &state.title_world.agents[0];
+            a.recoil = @mod(t * 3.0, 1.0) * 0.02;
+            a.on_ground = @mod(t, 2.0) > 0.5;
+        }
         if (state.showcase) |sc| {
             // the agent faces +z (yaw pi); orbit around it
             const dist: f32 = switch (sc.zoom) { 0 => 3.3, 1 => 1.6, else => 0.62 };
@@ -1479,6 +1488,7 @@ pub fn main(init_: std.process.Init) !void {
         render.agent_design_offset = ai;
     }
     if (getenv("ZIGRANT_DEBUG_COLLECTION") != null) state.ui.collection_open = true;
+    if (getenv("ZIGRANT_DEBUG_MOTION") != null) state.debug_motion = true;
     if (getenv("ZIGRANT_DEBUG_YAW")) |v| state.debug_yaw = std.fmt.parseFloat(f32, std.mem.span(v)) catch null;
     if (getenv("ZIGRANT_DEBUG_ADS")) |v| {
         // screenshot aid: buy the named weapon and hold aim

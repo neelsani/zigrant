@@ -230,6 +230,7 @@ Debug views for looking at the art (desktop build):
 | `ZIGRANT_DEBUG_SWING=1` | repeat the knife swing |
 | `ZIGRANT_DEBUG_ADS=<weapon>` | buy that weapon and hold aim (with `--practice`) |
 | `ZIGRANT_DEBUG_YAW=<degrees>` | turn the view this far at each round start |
+| `ZIGRANT_DEBUG_MOTION=1` | with `ZIGRANT_DEBUG_AGENT`: the agent fires and hops on a loop |
 
 ## How it works
 
