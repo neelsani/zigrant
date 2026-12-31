@@ -847,6 +847,16 @@ pub const Renderer = struct {
                     sg.draw(0, d.mesh.count, 1);
                 }
             }
+            // sculpted weapons in agents' hands
+            if (r.num_held > 0) {
+                sg.applyPipeline(r.pip_shadow);
+                for (r.held[0..r.num_held]) |h| {
+                    const hp: shd.ShadowParams = .{ .light_mvp = r.light_vp.mul(h.xf) };
+                    sg.applyUniforms(shd.UB_shadow_params, sg.asRange(&hp));
+                    r.bindMesh(h.mesh.vbuf, h.mesh.ibuf, false);
+                    sg.draw(0, h.mesh.count, 1);
+                }
+            }
             sg.endPass();
         }
 
