@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/gameplay.gif" alt="A round of Zigrant: holding an angle, a headshot, then a firefight" width="720">
+  <img src="docs/media/gameplay.gif" alt="A practice round of Zigrant: carrying the charge down a lane into a firefight" width="720">
 </p>
 
 Two teams of five, one side attacking and one defending. Attackers carry a
