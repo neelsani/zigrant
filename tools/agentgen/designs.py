@@ -876,7 +876,7 @@ def moth(J):
     body, head, L = standard(J, True, dict(jaw=0.95, nose=0.9, eye=1.05, cheek=1.1), 0xE8C9B5, 0x9C98A6, 0x7A5CC0, "long", 0xCFCBD6, 0xF4F2F8, lip=0xB98088, seed=11)
     lav, bone = 0x6E6280, 0xD9C9A3
     L.append(Layer("coat", Union([jacket(body, 0.014, 0.96, 0.7, 0.006), coat_tails(body, 0.98, 0.42, 0.07)], 0.01), "cloth",
-                   painter(lav, 0.85, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.22), ((1, 0, 0), 0.25), ((-1, 0, 0), 0.25)], stitch=True),
+                   painter(lav, 0.85, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.22), ((1, 0, 0), 0.25), ((-1, 0, 0), 0.25)], stitch=True, extra=blocking(0x4E4560, side=False, yoke=1.42)),
                    weights=None))
     L.append(Layer("hood", hood_up(head), "cloth", painter(0x5E5370, 0.9, 0.04, 14, 0.15, 0.5)))
     # the hair stays inside the hood (strands may frame the face opening)
@@ -902,7 +902,7 @@ def basalt(J):
     vest = Inter([Offset(Union([body.chest, body.abdomen], 0.05), 0.02), Plane(v(0, -1, 0), -0.98), Plane(v(0, 1, 0), 1.47)], 0.006)
     for sx in (-1, 1):
         vest = Sub(vest, Ellipsoid(v(sx * 0.2, 1.4, -0.03), (0.07, 0.12, 0.12)), 0.012)
-    L.append(Layer("vest", vest, "cloth", painter(char, 0.7, 0.04, 20, 0.12, 0.45, seams=[((0, 1, 0), 1.2), ((0, 1, 0), 1.08), ((1, 0, 0), 0.0)], stitch=True)))
+    L.append(Layer("vest", vest, "cloth", painter(char, 0.7, 0.04, 20, 0.12, 0.45, seams=[((0, 1, 0), 1.2), ((0, 1, 0), 1.08), ((1, 0, 0), 0.0)], stitch=True, extra=blocking(0x4A3A30, band=False))))
     plates = Union([Box(v(0, 1.3, 0.13), (0.1, 0.1, 0.02), 0.012, rot_xyz(-0.12, 0, 0)), Box(v(0, 1.3, -0.14), (0.11, 0.11, 0.02), 0.012)], 0)
     L.append(Layer("plates", plates, "metal", painter(gun, 0.4, 0.04, 30, 0.15, 0.3, wear=0.55, wear_col=0xB8BCC2, seams=[((0, 1, 0), 1.3)])))
     L.append(Layer("lava", Union([Box(v(0, 1.3, 0.152), (0.06, 0.004, 0.003), 0.002), Box(v(0, 1.25, 0.15), (0.04, 0.003, 0.003), 0.002)], 0), "emissive", glow_paint(0xFF7A1A)))
@@ -957,7 +957,7 @@ def vex(J):
     black, mag = 0x1C1B22, 0xE0328A
     jk = jacket(body, 0.012, 0.97, 0.69, 0.002)
     L.append(Layer("jacket", jk, "cloth",
-                   painter(black, 0.6, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.04), ((-1, 0, 0), 0.04), ((1, 0, 0), 0.3), ((-1, 0, 0), 0.3)], stitch=False)))
+                   painter(black, 0.6, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.04), ((-1, 0, 0), 0.04), ((1, 0, 0), 0.3), ((-1, 0, 0), 0.3)], stitch=False, extra=blocking(0x3A1E3A))))
     L.append(Layer("piping", piping(jk), "emissive", glow_paint(0xFF3DA8)))
     L.append(Layer("placket", placket(jk, 0.97, 1.49), "rubber", painter(0x2A2733, 0.5, 0.02, 20, 0.1, 0.3)))
     L.append(Layer("collar", collar(0.07, 0.074, 0.011), "cloth", painter(black, 0.6, 0.03, 18, 0.12, 0.4)))
@@ -978,7 +978,7 @@ def cinder(J):
     red = 0x7A1F1A
     jk = jacket(body, 0.014, 0.96, 0.66, 0.004)
     L.append(Layer("jacket", jk, "leather",
-                   painter(red, 0.55, 0.04, 20, 0.15, 0.4, wear=0.35, wear_col=0xB84A30, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=True)))
+                   painter(red, 0.55, 0.04, 20, 0.15, 0.4, wear=0.35, wear_col=0xB84A30, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=True, extra=blocking(0x2A2222, band=False, yoke=1.41))))
     L.append(Layer("sleeves", sleeves_of(jk, 0.24), "leather", painter(0x2A2222, 0.55, 0.04, 20, 0.15, 0.4, wear=0.3, wear_col=0x5A4A44)))
     L.append(Layer("collar", collar(0.05, 0.078, 0.012, 0.02), "leather", painter(0x2A2222, 0.6, 0.04, 30, 0.1, 0.3)))
     L.append(Layer("mask", face_mask(head, 0.007, 1.675), "cloth", painter(0x2C2626, 0.9, 0.05, 30, 0.12, 0.4, extra=knit())))
@@ -998,7 +998,7 @@ def halcyon(J):
     coat = Union([jacket(body, 0.014, 0.97, 0.69, 0.006), coat_tails(body, 0.99, 0.38, 0.08)], 0.01)
     col = collar(0.085, 0.078, 0.012, 0.016)
     L.append(Layer("coat", coat, "cloth",
-                   painter(white, 0.75, 0.025, 14, 0.1, 0.35, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.03), ((-1, 0, 0), 0.03)], stitch=True)))
+                   painter(white, 0.75, 0.025, 14, 0.1, 0.35, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.03), ((-1, 0, 0), 0.03)], stitch=True, extra=blocking(0x2E7F86, band=False))))
     L.append(Layer("sleeves", sleeves_of(coat, 0.25), "cloth", painter(teal, 0.75, 0.025, 14, 0.1, 0.35)))
     L.append(Layer("hem band", band_of(coat, 0.6, 0.014), "cloth", painter(teal, 0.75, 0.025, 14, 0.1, 0.35)))
     L.append(Layer("collar", col, "cloth", painter(white, 0.75, 0.025, 14, 0.1, 0.35)))
@@ -1039,7 +1039,7 @@ def sable(J):
     coat = Union([jacket(body, 0.013, 0.97, 0.69, 0.003), coat_tails(body, 0.985, 0.4, 0.05, open_w=0.05)], 0.01)
     col = collar(0.09, 0.08, 0.012, 0.024)
     L.append(Layer("coat", coat, "cloth",
-                   painter(black, 0.55, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=False)))
+                   painter(black, 0.55, 0.03, 18, 0.12, 0.4, seams=[((0, 1, 0), 1.24), ((1, 0, 0), 0.05), ((-1, 0, 0), 0.05)], stitch=False, extra=blocking(0x8C7334, side=False))))
     L.append(Layer("hem trim", band_of(coat, 0.425, 0.012), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.4)))
     L.append(Layer("piping", piping(coat, 0.0016), "metal", painter(gold, 0.3, 0.03, 40, 0.1, 0.2, wear=0.4)))
     L.append(Layer("collar", col, "cloth", painter(black, 0.55, 0.03, 18, 0.12, 0.4)))
