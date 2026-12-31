@@ -386,7 +386,7 @@ fn buildWallRhythm(b: *Builder) void {
             // whole 3-cell blocks so it reads as continuous, with a clamp
             // per cell and now and then a junction box (all within 4 cm of
             // the wall, so it hides nothing from thrown utility)
-            if (!site_face and fsel > 0.4) {
+            if (fsel > 0.4) {
                 const pipe: Surface = .{ .color = hex(0x4A4E55), .material = .painted, .roughness = 0.45, .metal = 0.55 };
                 const clamp: Surface = .{ .color = hex(0x2A2C30), .material = .painted, .roughness = 0.5, .metal = 0.6 };
                 b.box(V(-1.0, 3.3, 0), V(1.0, 3.335, 0.035), pipe, null, 0, .{});
