@@ -307,6 +307,22 @@ fn buildWallRhythm(b: *Builder) void {
                     b.quad(.{ V(1.0, 0.07, 0.002), V(-1.0, 0.07, 0.002), V(-1.0, 1.0, 0.002), V(1.0, 1.0, 0.002) }, .{ .z = 1 }, base, 0.5);
                 }
             }
+            // a service conduit along lane walls above head height: runs
+            // whole 3-cell blocks so it reads as continuous, with a clamp
+            // per cell and now and then a junction box (all within 4 cm of
+            // the wall, so it hides nothing from thrown utility)
+            if (!site_face and fsel > 0.4) {
+                const pipe: Surface = .{ .color = hex(0x4A4E55), .material = .painted, .roughness = 0.45, .metal = 0.55 };
+                const clamp: Surface = .{ .color = hex(0x2A2C30), .material = .painted, .roughness = 0.5, .metal = 0.6 };
+                b.box(V(-1.0, 3.3, 0), V(1.0, 3.335, 0.035), pipe, null, 0, .{});
+                b.box(V(-0.03, 3.285, 0), V(0.03, 3.35, 0.04), clamp, null, 0, .{});
+                if (hash(col * 5 + @as(i32, @intCast(di)) * 3, row * 11 + 2) < 0.17) {
+                    const jb: Surface = .{ .color = hex(0x6B7078), .material = .painted, .roughness = 0.55, .metal = 0.4 };
+                    b.box(V(0.35, 3.2, 0), V(0.6, 3.45, 0.04), jb, null, 0, .{ .bottom = false });
+                    // conduit drop from the box
+                    b.box(V(0.46, 2.2, 0), V(0.49, 3.2, 0.03), pipe, null, 0, .{});
+                }
+            }
             // pilasters where the cell index along the wall is a multiple of 3
             const along: i32 = if (d[0] != 0) row else col;
             if (@mod(along, 3) == 0 and !fixture) {
