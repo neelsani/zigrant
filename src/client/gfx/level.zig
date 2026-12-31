@@ -76,6 +76,74 @@ fn charAt(col: i32, row: i32) u8 {
     return mapmod.layout[@intCast(row)][@intCast(col)];
 }
 
+/// Sagging service cables strung across lanes just under the wall tops:
+/// one where a floor cell hugs a wall and the opposite wall is at most 4
+/// cells away, on roughly one row in eight, never over sites or spawns.
+/// Visual only (thin and high, they hide nothing).
+fn buildCables(b: *Builder) void {
+    const cable: Surface = .{ .color = hex(0x1C1D20), .material = .rubber, .roughness = 0.6 };
+    const clampc: Surface = .{ .color = hex(0x3A3D42), .material = .painted, .roughness = 0.5, .metal = 0.6 };
+    const H: f32 = 4.5;
+    const SAG: f32 = 0.4;
+    const SEGS = 16;
+    for (0..mapmod.H) |ru| for (0..mapmod.W) |cu| {
+        const col: i32 = @intCast(cu);
+        const row: i32 = @intCast(ru);
+        if (charAt(col, row) != '.') continue;
+        // across x (lanes running north-south), then across z
+        for (0..2) |axis| {
+            const dc: i32 = if (axis == 0) 1 else 0;
+            const dr: i32 = if (axis == 0) 0 else 1;
+            if (!isWall(col - dc, row - dr)) continue;
+            if (hash(col * 17 + @as(i32, @intCast(axis)) * 5, row * 23 + 9) > 0.3) continue;
+            var k: i32 = 1;
+            var found = false;
+            while (k <= 4) : (k += 1) {
+                const ch = charAt(col + dc * k, row + dr * k);
+                if (ch == '#') {
+                    found = true;
+                    break;
+                }
+                if (ch != '.' and ch != 'c' and ch != 'C') break;
+            }
+            if (!found or k < 2) continue;
+            const lo = mapmod.cellMin(col, row);
+            const mid = if (axis == 0) lo.z + mapmod.CELL * 0.5 else lo.x + mapmod.CELL * 0.5;
+            const a0 = if (axis == 0) lo.x else lo.z;
+            const a1 = a0 + @as(f32, @floatFromInt(k)) * mapmod.CELL;
+            const r: f32 = 0.012;
+            for (0..SEGS) |si| {
+                const t0 = @as(f32, @floatFromInt(si)) / SEGS;
+                const t1 = @as(f32, @floatFromInt(si + 1)) / SEGS;
+                const y0 = H - SAG * 4 * t0 * (1 - t0);
+                const y1 = H - SAG * 4 * t1 * (1 - t1);
+                const e0 = a0 + (a1 - a0) * t0;
+                const e1 = a0 + (a1 - a0) * t1;
+                const p0 = if (axis == 0) V(e0, y0, mid) else V(mid, y0, e0);
+                const p1 = if (axis == 0) V(e1, y1, mid) else V(mid, y1, e1);
+                // two crossed ribbons from sag point to sag point (a smooth
+                // curve, where boxes stepped), wound both ways
+                const side = if (axis == 0) V(0, 0, r) else V(r, 0, 0);
+                const upv = V(0, r, 0);
+                for ([_]Vec3{ side, upv }) |o| {
+                    const q = [4]Vec3{ p0.sub(o), p1.sub(o), p1.add(o), p0.add(o) };
+                    const nrm = if (o.y != 0) side.norm() else V(0, 1, 0);
+                    b.quad(q, nrm, cable, 0);
+                    b.quad(.{ q[3], q[2], q[1], q[0] }, nrm.scale(-1), cable, 0);
+                }
+            }
+            // wall clamps at both ends
+            for ([_]f32{ a0, a1 }) |e| {
+                const s0 = if (e == a0) e else e - 0.06;
+                if (axis == 0)
+                    b.box(V(s0, H - 0.05, mid - 0.04), V(s0 + 0.06, H + 0.05, mid + 0.04), clampc, null, 0, .{})
+                else
+                    b.box(V(mid - 0.04, H - 0.05, s0), V(mid + 0.04, H + 0.05, s0 + 0.06), clampc, null, 0, .{});
+            }
+        }
+    };
+}
+
 pub fn build(map: *const mapmod.Map) Level {
     var b: Builder = .{ .verts = &verts_buf, .idx = &idx_buf };
     var nlamps: usize = 0;
@@ -204,6 +272,7 @@ pub fn build(map: *const mapmod.Map) Level {
     buildFloorDetail(&b);
     buildSiteInlays(&b);
     buildSignage(&b);
+    buildCables(&b);
     buildFacades(&b);
     buildGates(&b);
 
