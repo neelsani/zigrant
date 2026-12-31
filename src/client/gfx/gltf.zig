@@ -471,6 +471,9 @@ fn lerp3(a: []const f32, b: []const f32, f: f32) Vec3 {
 pub const AgentMesh = struct {
     verts: []mesh.SkinnedVertex,
     indices: []u32,
+    /// indices before any primitive flagged `extras.hands` (props: the
+    /// first-person hands come last, so third person draws only these)
+    body_count: u32 = 0,
 };
 
 const mesh = @import("mesh.zig");
@@ -517,7 +520,10 @@ pub fn loadAgentMesh(a: std.mem.Allocator, glb: []const u8) Error!AgentMesh {
             };
         }
     }
-    for (Ctx.arr(meshes[0], "primitives")) |prim| {
+    var body_count: u32 = 0;
+    for (0..2) |pass| for (Ctx.arr(meshes[0], "primitives")) |prim| {
+        const is_hands = if (prim.object.get("extras")) |ex| ex.object.get("hands") != null else false;
+        if (is_hands != (pass == 1)) continue;
         const attrs = prim.object.get("attributes").?;
         const pos = try c.readFloats(@intCast(attrs.object.get("POSITION").?.integer));
         if (quantised) for (pos, 0..) |*x, k| {
@@ -572,19 +578,21 @@ pub fn loadAgentMesh(a: std.mem.Allocator, glb: []const u8) Error!AgentMesh {
         }
         const idx = try c.readFloats(@intCast(prim.object.get("indices").?.integer));
         for (idx) |v| try indices.append(a, base + @as(u32, @intFromFloat(v)));
-    }
-    return .{ .verts = verts.items, .indices = indices.items };
+        if (pass == 0) body_count = @intCast(indices.items.len);
+    };
+    return .{ .verts = verts.items, .indices = indices.items, .body_count = body_count };
 }
 
 /// A static prop (no skin): the same format as agent meshes.
 pub const PropMesh = struct {
     verts: []mesh.Vertex,
     indices: []u32,
+    body_count: u32,
 };
 
 pub fn loadPropMesh(a: std.mem.Allocator, glb: []const u8) Error!PropMesh {
     const am = try loadAgentMesh(a, glb);
     const out = try a.alloc(mesh.Vertex, am.verts.len);
     for (am.verts, out) |sv, *o| o.* = .{ .pos = sv.pos, .nrm = sv.nrm, .color = sv.color, .mat = sv.mat };
-    return .{ .verts = out, .indices = am.indices };
+    return .{ .verts = out, .indices = am.indices, .body_count = am.body_count };
 }

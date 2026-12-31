@@ -271,6 +271,8 @@ const FLIP = Mat4.rotY(std.math.pi);
 pub const Built = struct {
     muzzle: Vec3,
     muzzle_dir: Vec3,
+    /// gun space (faces -Z, grip at the origin) to world, while alive
+    gun_xf: ?Mat4 = null,
 };
 
 var pose_buf: gltf.Pose = .{};
@@ -351,6 +353,8 @@ pub fn build(
     /// GPU-skinned agent mesh: receive the bone palette instead of CPU
     /// skinning into `skinned` (and skip the box outfit)
     bones_out: ?*[MAX_BONES]Mat4,
+    /// the renderer draws a sculpted model at `gun_xf`: no box gun
+    skip_gun: bool,
 ) Built {
     const md = &rig.model;
     const n = md.nodes.len;
@@ -457,7 +461,8 @@ pub fn build(
 
         const saved = gear.xf;
         gear.xf = root.mul(aim).mul(Mat4.scaling(.{ .x = 1 / scale, .y = 1 / scale, .z = 1 / scale }));
-        models.buildGun(gear, a.weapon(), accent, a.skins[@intFromEnum(a.weapon())]);
+        if (!skip_gun) models.buildGun(gear, a.weapon(), accent, a.skins[@intFromEnum(a.weapon())]);
+        res.gun_xf = gear.xf;
         const mz = gear.xf.mulPoint(gi.muzzle);
         res.muzzle = mz;
         res.muzzle_dir = gear.xf.mulPoint(gi.muzzle.add(V(0, 0, -1))).sub(mz).norm();

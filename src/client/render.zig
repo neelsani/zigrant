@@ -208,7 +208,12 @@ pub const Renderer = struct {
     pip_skinned: sg.Pipeline = .{},
     /// sculpted first-person props, drawn with the viewmodel frame
     vm_props: [wpn.COUNT]?mesh.GpuMesh = @splat(null),
+    /// index count of each prop without its first-person hands
+    prop_body: [wpn.COUNT]u32 = @splat(0),
     vm_prop: ?mesh.GpuMesh = null,
+    /// sculpted weapons held by agents this frame (third person)
+    held: [game.MAX_AGENTS]struct { mesh: mesh.GpuMesh, xf: Mat4 } = undefined,
+    num_held: usize = 0,
     vm_frame: Mat4 = Mat4.identity,
     pip_shadow_skinned: sg.Pipeline = .{},
     pip_outline_skinned: sg.Pipeline = .{},
@@ -526,6 +531,7 @@ pub const Renderer = struct {
             .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-idx" }),
             .count = @intCast(pm.indices.len),
         };
+        r.prop_body[@intFromEnum(wid)] = pm.body_count;
     }
 
     /// Upload sculpted agent `ai` (roster order) from glb bytes; until it
@@ -543,6 +549,19 @@ pub const Renderer = struct {
             .count = @intCast(am.indices.len),
         };
         std.log.info("agent {s}: {d} verts, {d} tris", .{ agents.roster[ai].name, am.verts.len, am.indices.len / 3 });
+    }
+
+    /// The sculpted model for the weapon an agent holds, if it has one and
+    /// no skin is equipped on it (skins are drawn by the box builder).
+    fn heldProp(r: *const Renderer, a: *const game.Agent) ?mesh.GpuMesh {
+        const wid = a.weapon();
+        if (a.skins[@intFromEnum(wid)] != 0) return null;
+        // a prop built before the hands were flagged has no gun-only range
+        const body = r.prop_body[@intFromEnum(wid)];
+        var pm = r.vm_props[@intFromEnum(wid)] orelse return null;
+        if (body == 0 or body >= pm.count) return null;
+        pm.count = body;
+        return pm;
     }
 
     fn ensureTargets(r: *Renderer) void {
@@ -883,6 +902,16 @@ pub const Renderer = struct {
                 r.drawOutlines(view);
             }
             if (r.num_skin_draws > 0) r.drawSkinned(view);
+            // sculpted weapons in agents' hands
+            if (r.num_held > 0) {
+                sg.applyPipeline(r.pip_world);
+                for (r.held[0..r.num_held]) |h| {
+                    r.bindMesh(h.mesh.vbuf, h.mesh.ibuf, true);
+                    r.applyVs(r.vp, h.xf, .{ 1, 1, 1, 1 });
+                    r.applyFs(0, 6, 1, 0.6);
+                    sg.draw(0, h.mesh.count, 1);
+                }
+            }
 
             // smoke shells
             if (g.num_smokes > 0) {
@@ -1042,6 +1071,7 @@ pub const Renderer = struct {
             });
         };
         r.num_skin_draws = 0;
+        r.num_held = 0;
         for (g.agents[0..g.num_agents], 0..) |*a, i| {
             models.updateAnim(&r.anims[i], a, dt);
             if (view.viewer != null and view.viewer.? == i and a.alive) {
@@ -1064,14 +1094,19 @@ pub const Renderer = struct {
                 const d = &r.skin_draws[r.num_skin_draws];
                 r.num_skin_draws += 1;
                 d.* = .{ .mesh = gm, .bones = undefined, .team = accent, .outline = !ally and a.alive };
-                const bres = character.build(&r.rig.?, &r.rig_states[i], a, &.{}, &b, accent, carrying, agents.get(design_i), &d.bones);
+                const held = r.heldProp(a);
+                const bres = character.build(&r.rig.?, &r.rig_states[i], a, &.{}, &b, accent, carrying, agents.get(design_i), &d.bones, held != null);
+                if (held) |hm| if (bres.gun_xf) |xf| {
+                    r.held[r.num_held] = .{ .mesh = hm, .xf = xf };
+                    r.num_held += 1;
+                };
                 break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };
             } else if (r.rig) |*rig| blk: {
                 character.update(&r.rig_states[i], a, dt);
                 const out = skin_verts[slot * rig.nverts ..][0..rig.nverts];
                 r.skin_outline[slot] = !ally and a.alive;
                 slot += 1;
-                const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying, agents.get(design_i), null);
+                const bres = character.build(rig, &r.rig_states[i], a, out, &b, accent, carrying, agents.get(design_i), null, false);
                 break :blk models.BuildResult{ .muzzle = bres.muzzle, .muzzle_dir = bres.muzzle_dir };
             } else models.buildOperator(&b, a, &r.anims[i], accent, carrying);
             r.muzzles[i] = res.muzzle;

@@ -449,6 +449,8 @@ export fn init() void {
         a.yaw = std.math.pi;
         a.pitch = -0.05;
         a.crouch = 0;
+        // plain weapons: their sculpted models (skins use the box builder)
+        for (&a.skins) |*sk| sk.* = 0;
     }
 
     state.pass_action.colors[0] = .{

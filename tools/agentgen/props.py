@@ -1041,10 +1041,19 @@ def write_prop(path, P, N, COL, ROUGH, AO, Fc, VL, layers):
         accs.append(a)
         return len(accs) - 1
 
-    mats = sorted(set(layers[l].material for l in np.unique(VL)), key=MATERIALS.index)
+    # one primitive per (material, hands or gun): the first-person hands
+    # come last and are flagged, so third person can draw the gun alone
+    GLOVE = ("gloves", "pads", "cuffs")
+    present = set(np.unique(VL).tolist())
+    groups = []
+    for hand in (False, True):
+        for mname in MATERIALS:
+            lids = [i for i, L in enumerate(layers) if L.material == mname and (L.name in GLOVE) == hand and i in present]
+            if lids:
+                groups.append((mname, hand, lids))
+    mats = []
     prims = []
-    for mname in mats:
-        lids = [i for i, L in enumerate(layers) if L.material == mname]
+    for mname, hand, lids in groups:
         vsel = np.isin(VL, lids)
         remap = -np.ones(len(P), np.int64)
         remap[vsel] = np.arange(vsel.sum())
@@ -1058,7 +1067,8 @@ def write_prop(path, P, N, COL, ROUGH, AO, Fc, VL, layers):
             "_AO": add(np.round(np.clip(AO[vsel], 0, 1) * 255).astype(np.uint8), 5121, "SCALAR", True, 34962),
         }
         ia = add(idx.reshape(-1), 5123 if idx.dtype == np.uint16 else 5125, "SCALAR", target=34963)
-        prims.append({"attributes": attrs, "indices": ia, "material": len(prims)})
+        prims.append({"attributes": attrs, "indices": ia, "material": len(prims), **({"extras": {"hands": True}} if hand else {})})
+        mats.append(mname)
     j["materials"] = [{"name": m} for m in mats]
     j["meshes"] = [{"name": "Prop", "primitives": prims, "extras": {"pos_center": PROP_C.tolist(), "pos_scale": PROP_S}}]
     j["accessors"] = accs
