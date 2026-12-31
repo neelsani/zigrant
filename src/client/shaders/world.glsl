@@ -417,9 +417,12 @@ void main() {
             vec3 T = normalize(v_tan - n * dot(v_tan, n));
             float th1 = dot(normalize(T + n * 0.08), H);
             float th2 = dot(normalize(T - n * 0.12), H);
-            float s1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), 90.0);
-            float s2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), 18.0);
-            sp = (vec3(0.22) * s1 + base * 1.6 * s2 * 0.35) * smoothstep(-0.1, 0.3, ndl_raw);
+            float s1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), 48.0);
+            float s2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), 14.0);
+            // no shine down in the grooves between clumps: there the strand
+            // direction bends sharply and a tight lobe draws white cracks
+            float open = smoothstep(0.45, 0.9, ao);
+            sp = (vec3(0.14) * s1 * open + base * 1.6 * s2 * 0.3 * mix(0.4, 1.0, open)) * smoothstep(-0.1, 0.3, ndl_raw);
         }
         direct = (diff + sp) * sun_col.rgb * max(shw, 0.0);
     }
