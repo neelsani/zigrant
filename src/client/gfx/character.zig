@@ -170,6 +170,10 @@ pub const State = struct {
     flinch_x: f32 = 0,
     flinch_z: f32 = 0,
     flinch_head: bool = false,
+    /// shot kick: 1 when the agent fires (its synced recoil rises), gone
+    /// in ~0.1 s; the chest rocks back with the weapon
+    kick: f32 = 0,
+    recoil_prev: f32 = 0,
     /// the killing shot's push (world, horizontal): the body slides and
     /// falls with it
     knock: Vec3 = .zero,
@@ -188,6 +192,9 @@ pub fn hit(st: *State, a: *const game.Agent, dir: Vec3, head: bool) void {
 pub fn update(st: *State, a: *const game.Agent, dt: f32) void {
     st.time += dt;
     st.flinch = @max(0, st.flinch - dt * 4.5);
+    st.kick = @max(0, st.kick - dt * 10);
+    if (a.alive and a.recoil > st.recoil_prev + 0.0005) st.kick = 1;
+    st.recoil_prev = a.recoil;
     if (a.alive) st.knock = .zero;
     const c = @cos(a.yaw);
     const s = @sin(a.yaw);
@@ -410,6 +417,10 @@ pub fn build(
             const lean = st.flinch_x * 0.22 * f;
             p.local[rig.n_chest].r = gltf.Quat.axisAngle(V(1, 0, 0), bend).mul(gltf.Quat.axisAngle(V(0, 0, 1), lean)).mul(p.local[rig.n_chest].r);
             if (st.flinch_head) p.local[rig.n_head].r = gltf.Quat.axisAngle(V(1, 0, 0), bend * 1.8 - 0.25 * f).mul(p.local[rig.n_head].r);
+        }
+        if (st.kick > 0) {
+            const kk = st.kick * st.kick;
+            p.local[rig.n_chest].r = gltf.Quat.axisAngle(V(1, 0, 0), -0.07 * kk).mul(p.local[rig.n_chest].r);
         }
     } else {
         tmp_pose = p.*;
