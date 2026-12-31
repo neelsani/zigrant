@@ -760,7 +760,10 @@ fn bakeAo(b: *Builder, map: *const mapmod.Map) void {
             }
             if (hit_t < MAX_D) occ += 1 - hit_t / MAX_D;
         }
-        const ao = 1 - occ / RAYS * 1.35;
-        v.mat[3] = @intFromFloat(@round(m.clamp(ao, 0.18, 1) * 255));
+        // gentle: a corner where wall meets floor loses half its rays at
+        // once, and the shader occludes the ambient again, so a strong bake
+        // turned every wall base near black
+        const ao = 1 - occ / RAYS;
+        v.mat[3] = @intFromFloat(@round(m.clamp(ao, 0.35, 1) * 255));
     }
 }
