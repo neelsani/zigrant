@@ -714,6 +714,14 @@ fn localMuzzle(a: *const game.Agent) Vec3 {
 fn predictedShot(shot: game.Shot) void {
     const g = &state.net.world;
     const a = &g.agents[state.net.agent];
+    if (wpn.get(shot.weapon).category == .melee) {
+        // a blade: no tracer and no gunshot, a swing and a spark on contact
+        state.r.triggerSwing(shot.alt);
+        audio.play(.swing, 0.8, 0);
+        if (g.map.raycast(shot.origin, shot.dir, game.MELEE_RANGE)) |h|
+            state.r.addSparks(shot.origin.add(shot.dir.scale(h.t)), h.normal, 4, .{ 0.9, 0.85, 0.6 }, state.rng.random());
+        return;
+    }
     const hit = g.map.raycast(shot.origin, shot.dir, 150);
     const t = if (hit) |h| h.t else 150;
     const end = shot.origin.add(shot.dir.scale(t));
@@ -738,6 +746,11 @@ fn handleEvents(events: []const game.Event, eye: Vec3, yaw: f32) void {
                 if (mine and state.mode == .practice) state.ui.range.shots += 1;
                 if (mine and predicted_self) continue; // already shown locally
                 const a = &g.agents[e.agent];
+                if (wpn.get(e.weapon).category == .melee) {
+                    if (mine) state.r.triggerSwing(false);
+                    audio.play(.swing, if (mine) 0.8 else sp.gain * 0.9, if (mine) 0 else sp.pan);
+                    continue;
+                }
                 const start = if (mine) localMuzzle(a) else e.pos;
                 if (!mine) state.r.ejectFrom(a, e.agent);
                 const sk = skins.get(e.extra2);
@@ -1436,6 +1449,7 @@ pub fn main(init_: std.process.Init) !void {
     if (getenv("ZIGRANT_DEBUG_SHOP") != null) state.ui.buy_open = true;
     // screenshots of the pause menu
     if (getenv("ZIGRANT_DEBUG_PAUSE") != null) state.ui.paused = true;
+    if (getenv("ZIGRANT_DEBUG_SWING") != null) render.Renderer.debug_swing = true;
     if (getenv("ZIGRANT_DEBUG_WEAPON")) |v| render.Renderer.debug_vm_weapon = std.meta.stringToEnum(wpn.WeaponId, std.mem.span(v));
     // screenshots of the agents: no menu, camera close to the lineup
     if (getenv("ZIGRANT_DEBUG_LINEUP")) |v| {

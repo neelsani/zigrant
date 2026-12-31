@@ -31,6 +31,8 @@ pub const Sound = enum {
     buy,
     deny,
     dash,
+    /// a blade cutting the air
+    swing,
     win,
     loss,
     // skin gunshot layers
@@ -261,6 +263,15 @@ fn synthAll() void {
     gen(.dash, 0.3, struct {
         fn f(t: f32, _: usize, st: *[4]f32) f32 {
             return lowpass(st, 0, noise(), 0.05 + t) * @sin(t / 0.3 * std.math.pi) * 1.6;
+        }
+    }.f);
+    gen(.swing, 0.22, struct {
+        fn f(t: f32, _: usize, st: *[4]f32) f32 {
+            // band of noise sweeping up in pitch, swelling then gone
+            const env = @sin(@min(t / 0.22, 1.0) * std.math.pi);
+            const lo = lowpass(st, 0, noise(), 0.08 + t * 2.2);
+            const hi = lo - lowpass(st, 1, lo, 0.02 + t * 0.6);
+            return hi * env * env * 2.4;
         }
     }.f);
     gen(.win, 1.0, struct {

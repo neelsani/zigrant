@@ -137,6 +137,9 @@ const VmMotion = struct {
     last_yaw: f32 = 0,
     last_pitch: f32 = 0,
     last_muzzle: f32 = 0,
+    /// melee swing: time left (s) and whether it is the heavy one
+    swing_t: f32 = 0,
+    swing_heavy: bool = false,
     fall: f32 = 0,
     on_ground: bool = true,
     shots: u32 = 0,
@@ -1117,8 +1120,24 @@ pub const Renderer = struct {
         r.dyn_agents.upload(&b);
     }
 
+    pub const SWING_LIGHT: f32 = 0.32;
+    pub const SWING_HEAVY: f32 = 0.55;
+
+    /// Start the first-person knife swing.
+    pub fn triggerSwing(r: *Renderer, heavy: bool) void {
+        r.vm.swing_heavy = heavy;
+        r.vm.swing_t = if (heavy) SWING_HEAVY else SWING_LIGHT;
+    }
+
     /// ZIGRANT_DEBUG_WEAPON: show this weapon's first-person model (visual only)
     pub var debug_vm_weapon: ?wpn.WeaponId = null;
+    /// ZIGRANT_DEBUG_SWING: repeat the melee swing
+    pub var debug_swing = false;
+
+    fn smooth01(x: f32) f32 {
+        const t = m.clamp(x, 0, 1);
+        return t * t * (3 - 2 * t);
+    }
 
     fn buildViewmodel(r: *Renderer, g: *const game.Game, view: View) void {
         var b: mesh.Builder = .{ .verts = dyn_verts[110_000..], .idx = dyn_idx[220_000..] };
@@ -1186,10 +1205,32 @@ pub const Renderer = struct {
             if (view.inspect_flourish and t > 0.35 and t < 0.65) ins_z += ((t - 0.35) / 0.3) * std.math.tau;
             ins_pos = right.scale(-0.07 * env).add(up.scale(0.03 * env)).add(fwd.scale(-0.04 * env));
         }
-        const frame = Mat4.basis(right, up, fwd.scale(-1), pos.add(ins_pos))
-            .mul(Mat4.rotX(vm.pitch * (1 - k * 0.8) - drop * 1.5 + ins_x))
-            .mul(Mat4.rotZ(tilt + ins_z + vm.roll * (1 - k * 0.7)))
-            .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y));
+        // melee swing: a diagonal slash from upper right to lower left
+        // (heavy: a wider overhead arc), the blade leading with a lunge
+        var sw_pos: Vec3 = .zero;
+        var sw_x: f32 = 0;
+        var sw_y: f32 = 0;
+        var sw_z: f32 = 0;
+        if (debug_swing and vm.swing_t <= 0) r.triggerSwing(false);
+        if (vm.swing_t > 0) {
+            const dur = if (vm.swing_heavy) SWING_HEAVY else SWING_LIGHT;
+            const u = 1 - vm.swing_t / dur; // 0 -> 1
+            // wind-up (first 20%), fast cut, slow recovery
+            const cut = m.clamp((u - 0.18) / 0.32, 0, 1);
+            const cut_s = cut * cut * (3 - 2 * cut);
+            const env = @sin(m.clamp(u, 0, 1) * std.math.pi);
+            const wind = @sin(m.clamp(u / 0.18, 0, 1) * std.math.pi * 0.5) * (1 - cut_s);
+            const span: f32 = if (vm.swing_heavy) 1.6 else 1.15;
+            sw_y = (wind * 0.5 - cut_s * span + cut_s * span * smooth01((u - 0.55) / 0.45)) * 1.0;
+            sw_z = (wind * 0.4 - cut_s * 0.9 * (1 - smooth01((u - 0.55) / 0.45)));
+            sw_x = if (vm.swing_heavy) -env * 0.7 else -env * 0.25;
+            sw_pos = right.scale(env * -0.06).add(fwd.scale(env * 0.14)).add(up.scale(env * @as(f32, if (vm.swing_heavy) 0.06 else 0.02)));
+            vm.swing_t = @max(0, vm.swing_t - r.frame_dt);
+        }
+        const frame = Mat4.basis(right, up, fwd.scale(-1), pos.add(ins_pos).add(sw_pos))
+            .mul(Mat4.rotX(vm.pitch * (1 - k * 0.8) - drop * 1.5 + ins_x + sw_x))
+            .mul(Mat4.rotZ(tilt + ins_z + vm.roll * (1 - k * 0.7) + sw_z))
+            .mul(Mat4.rotY(-0.04 * (1 - k) + ins_y + sw_y));
         const accent = if (a.team == view.my_team) models.ALLY_ACCENT else models.ENEMY_ACCENT;
         const skin: u8 = if (debug_vm_weapon != null) 0 else a.skins[@intFromEnum(wid)];
         // default-skinned weapons with a sculpted model

@@ -149,13 +149,13 @@ class Head:
             *(Capsule(v(s * 0.059 * jw, 1.672, -0.016), v(s * 0.054 * jw, 1.638, 0.004), 0.013 * jw) for s in (-1, 1)),  # jaw angle
             *(Capsule(v(s * 0.054 * jw, 1.64, 0.004), v(s * 0.018 * jw, 1.615, 0.072), 0.0125 * jw) for s in (-1, 1)),  # jawline
             Sphere(v(0, 1.616, 0.079 * f["chin"]), 0.019 * f["chin"]),  # chin
-            *(Ellipsoid(v(s * 0.052, 1.699, 0.058), (0.022 * f["cheek"], 0.013, 0.022), rot_xyz(0, 0, s * 0.25)) for s in (-1, 1)),  # cheekbones
+            *(Ellipsoid(v(s * 0.05, 1.696, 0.05), (0.03 * f["cheek"], 0.02, 0.03), rot_xyz(0, 0, s * 0.18)) for s in (-1, 1)),  # cheekbones: one broad plane
             Capsule(v(-0.042, 1.734, 0.084), v(0.042, 1.734, 0.084), 0.0145 * f["brow"]),  # brow ridge
             Capsule(v(0, 1.728, 0.093), v(0, 1.705, 0.097), 0.0072),  # nose bridge
             Ellipsoid(v(0, 1.75, 0.07), (0.07, 0.035, 0.035)),  # forehead
-            *(Ellipsoid(v(s * 0.035, 1.668, 0.058), (0.021, 0.023, 0.028)) for s in (-1, 1)),  # cheeks (soft, young)
-            *(Ellipsoid(v(s * 0.03, 1.652, 0.078), (0.012, 0.014, 0.013)) for s in (-1, 1)),  # muzzle beside the mouth
-        ], 0.02)
+            *(Ellipsoid(v(s * 0.036, 1.668, 0.052), (0.027, 0.03, 0.031)) for s in (-1, 1)),  # cheeks (soft, young)
+            Ellipsoid(v(0, 1.653, 0.071), (0.034, 0.021, 0.021)),  # muzzle round the mouth
+        ], 0.026)
         head = Union([skull, face], 0.03)
         # eye sockets
         for s in (-1, 1):
