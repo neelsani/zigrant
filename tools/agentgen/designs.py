@@ -149,7 +149,7 @@ def eye_paint(head, iris, glow=False):
     ec = head.eye_c
 
     def paint(P, N, AO, CAV):
-        c = np.tile(np.array([0.88, 0.86, 0.83], F), (len(P), 1))
+        c = np.tile(np.array([0.78, 0.76, 0.74], F), (len(P), 1))
         for s in (-1, 1):
             q = P - ec[s]
             sel = (q[:, 0] * s > -0.02) & (np.linalg.norm(q, axis=1) < head.eye_r * 1.3)
@@ -166,6 +166,12 @@ def eye_paint(head, iris, glow=False):
             cc *= (1 - ring * 0.6)[:, None]
             cc = cc * (1 - pupil[:, None]) + np.array([0.02, 0.02, 0.025], F) * pupil[:, None]
             c = np.where(sel[:, None], cc, c)
+        # the upper lid shades the top of the eyeball: sets the eye into
+        # the face instead of floating on it
+        for s in (-1, 1):
+            q = P - ec[s]
+            lid = smoothstep(0.1, 0.65, q[:, 1] / head.eye_r) * (np.linalg.norm(q, axis=1) < head.eye_r * 1.3)
+            c *= (1 - 0.45 * lid)[:, None]
         c *= (0.7 + 0.3 * AO)[:, None]
         return np.clip(c, 0, 1), np.full(len(P), 0.08, F)
     return paint
