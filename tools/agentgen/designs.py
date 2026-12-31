@@ -468,9 +468,18 @@ def kestrel(J):
     # shell jacket: orange, panelled, high collar, cream piping
     jk = jacket(body, 0.013, 0.965, 0.69, 0.004, 0.0018)
     jk = Union([jk, collar(0.065, 0.075, 0.012, 0.012)], 0.008)
+    def blocks(P, N, c):
+        # colour blocking reads at play distance where seams don't:
+        # charcoal side panels under the arms and a band on each forearm
+        # (bind pose: arms straight out along x)
+        ax = np.abs(P[:, 0])
+        side = smoothstep(0.105, 0.115, ax) * (1 - smoothstep(0.2, 0.21, ax)) * (1 - smoothstep(1.36, 1.38, P[:, 1]))
+        band = smoothstep(0.39, 0.4, ax) * (1 - smoothstep(0.445, 0.455, ax))
+        m = np.clip(side + band, 0, 1)[:, None]
+        return c * (1 - m) + hx(dark) * m
     L.append(Layer("jacket", jk, "cloth", painter(orange, 0.75, 0.03, 10, 0.12, 0.35,
                                                   seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24), ((1, 0, 0), 0.46), ((-1, 0, 0), 0.46)],
-                                                  stitch=True)))
+                                                  stitch=True, extra=blocks)))
     L.append(Layer("yoke", yoke_panel(jk, 0.0006), "cloth", painter(cream, 0.8, 0.02, 10, 0.12, 0.3)))
     L.append(Layer("placket", placket(jk, 0.965, 1.49), "rubber", painter(0x1E1F23, 0.5, 0.02, 20, 0.1, 0.3)))
     L.append(Layer("zip pull", Box(v(0, 1.47, 0.142), (0.004, 0.011, 0.0025), 0.0015, rot_xyz(-0.2, 0, 0)), "metal", painter(0xB8BCC2, 0.25, 0.02, 30, 0.1, 0.1)))
