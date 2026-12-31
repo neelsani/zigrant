@@ -50,6 +50,26 @@ def painter(base, rough=0.8, var=0.08, scale=30.0, grad=0.1, dirt=0.25, wear=0.0
     return paint
 
 
+def blocking(col, side=True, band=True, yoke=None, side_top=1.37):
+    """An `extra` for painter: bold colour panels, which read at play
+    distance where seams and stitching don't (bind pose: arms out along x).
+    side: panels down the flanks under the arms; band: a forearm band;
+    yoke: a height above which the shoulders take the panel colour."""
+    pc = hx(col)
+
+    def extra(P, N, c):
+        ax = np.abs(P[:, 0])
+        m = np.zeros(len(P), F)
+        if side:
+            m = np.maximum(m, smoothstep(0.105, 0.115, ax) * (1 - smoothstep(0.2, 0.21, ax)) * (1 - smoothstep(side_top - 0.01, side_top + 0.01, P[:, 1])))
+        if band:
+            m = np.maximum(m, smoothstep(0.39, 0.4, ax) * (1 - smoothstep(0.445, 0.455, ax)))
+        if yoke is not None:
+            m = np.maximum(m, smoothstep(yoke - 0.008, yoke + 0.008, P[:, 1]) * (ax < 0.3))
+        return c * (1 - m[:, None]) + pc * (0.92 + 0.16 * fbm(P * 12))[:, None] * m[:, None]
+    return extra
+
+
 def glow_paint(col):
     col = hx(col) if isinstance(col, int) else np.asarray(col, F)
     def paint(P, N, AO, CAV):
@@ -468,18 +488,9 @@ def kestrel(J):
     # shell jacket: orange, panelled, high collar, cream piping
     jk = jacket(body, 0.013, 0.965, 0.69, 0.004, 0.0018)
     jk = Union([jk, collar(0.065, 0.075, 0.012, 0.012)], 0.008)
-    def blocks(P, N, c):
-        # colour blocking reads at play distance where seams don't:
-        # charcoal side panels under the arms and a band on each forearm
-        # (bind pose: arms straight out along x)
-        ax = np.abs(P[:, 0])
-        side = smoothstep(0.105, 0.115, ax) * (1 - smoothstep(0.2, 0.21, ax)) * (1 - smoothstep(1.36, 1.38, P[:, 1]))
-        band = smoothstep(0.39, 0.4, ax) * (1 - smoothstep(0.445, 0.455, ax))
-        m = np.clip(side + band, 0, 1)[:, None]
-        return c * (1 - m) + hx(dark) * m
     L.append(Layer("jacket", jk, "cloth", painter(orange, 0.75, 0.03, 10, 0.12, 0.35,
                                                   seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24), ((1, 0, 0), 0.46), ((-1, 0, 0), 0.46)],
-                                                  stitch=True, extra=blocks)))
+                                                  stitch=True, extra=blocking(dark))))
     L.append(Layer("yoke", yoke_panel(jk, 0.0006), "cloth", painter(cream, 0.8, 0.02, 10, 0.12, 0.3)))
     L.append(Layer("placket", placket(jk, 0.965, 1.49), "rubber", painter(0x1E1F23, 0.5, 0.02, 20, 0.1, 0.3)))
     L.append(Layer("zip pull", Box(v(0, 1.47, 0.142), (0.004, 0.011, 0.0025), 0.0015, rot_xyz(-0.2, 0, 0)), "metal", painter(0xB8BCC2, 0.25, 0.02, 30, 0.1, 0.1)))
@@ -909,7 +920,8 @@ def juniper(J):
     body, head, L = standard(J, True, dict(jaw=0.92, chin=0.95, nose=0.92, eye=1.06, lips=1.05), 0xF0C8A8, 0x7A3418, 0x3E7A4A, "ponytail", 0x8A3A1E, 0xC0602E, freckles=0.25, lip=0xC07870, seed=31)
     green = 0x2F5A44
     L.append(Layer("jacket", Union([jacket(body, 0.013, 0.95, 0.69, 0.004), coat_tails(body, 0.97, 0.7, 0.03)], 0.01), "cloth",
-                   painter(green, 0.8, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24), ((1, 0, 0), 0.04)], stitch=True)))
+                   painter(green, 0.8, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24), ((1, 0, 0), 0.04)], stitch=True,
+                           extra=blocking(0x1F3A2C, side=False, yoke=1.42))))
     L.append(Layer("scarf", scarf(body), "cloth", painter(0xE5DCC8, 0.9, 0.05, 30, 0.12, 0.45, extra=knit())))
     L.append(Layer("cuffs", cuffs(body, 0.69, 0.017, 0.026), "leather", painter(0x6A4A2E, 0.6, 0.04, 40, 0.1, 0.3, wear=0.3)))
     L.append(Layer("gloves", gloves(body, 0.0022, 0.02), "leather", painter(0xB8936A, 0.6, 0.05, 80, 0.1, 0.3, wear=0.3)))
@@ -924,7 +936,8 @@ def wren(J):
     body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0x7E3C3A, seed=41)
     yel, navy = 0xF2C230, 0x22304A
     hoodie = jacket(body, 0.016, 0.94, 0.66, 0.01, 0.0024)
-    L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True)))
+    L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True,
+                                                   extra=blocking(0x22304A, band=False))))
     L.append(Layer("sleeves", sleeves_of(hoodie, 0.3), "cloth", painter(navy, 0.9, 0.03, 12, 0.14, 0.45)))
     L.append(Layer("hood", hood_down(), "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.5)))
     L.append(Layer("pocket", Inter([Offset(body.abdomen, 0.026), Plane(v(0, 1, 0), 1.08), Plane(v(0, -1, 0), -0.96), Plane(v(0, 0, -1), -0.05)], 0.004), "cloth",
@@ -1005,7 +1018,8 @@ def rook(J):
     L.append(Layer("beanie", beanie(), "cloth", painter(0x2B2E30, 0.95, 0.05, 30, 0.12, 0.4, extra=knit())))
     olive = 0x4F5A3A
     L.append(Layer("jacket", jacket(body, 0.015, 0.94, 0.68, 0.008), "cloth",
-                   painter(olive, 0.85, 0.035, 16, 0.12, 0.45, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.0), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True)))
+                   painter(olive, 0.85, 0.035, 16, 0.12, 0.45, seams=[((0, 1, 0), 1.25), ((1, 0, 0), 0.0), ((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True,
+                           extra=blocking(0x363D28, band=False, yoke=1.4))))
     L.append(Layer("pockets", Union([Box(v(s * 0.075, 1.31, 0.125), (0.045, 0.05, 0.016), 0.008, rot_xyz(-0.15, 0, 0)) for s in (-1, 1)], 0), "cloth",
                    painter(0x46512F, 0.85, 0.04, 16, 0.12, 0.5, seams=[((0, 1, 0), 1.335)], stitch=True)))
     L.append(Layer("collar", collar(0.045, 0.08, 0.013, 0.03), "cloth", painter(0x3C4630, 0.85, 0.04, 16, 0.12, 0.4)))
