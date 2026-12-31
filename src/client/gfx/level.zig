@@ -376,6 +376,12 @@ fn buildWallRhythm(b: *Builder) void {
                     b.quad(.{ V(1.0, 0.07, 0.002), V(-1.0, 0.07, 0.002), V(-1.0, 1.0, 0.002), V(1.0, 1.0, 0.002) }, .{ .z = 1 }, base, 0.5);
                 }
             }
+            // a painted floor line 30 cm out from lane walls, in the zone
+            // colour (worn: dimmer than the wall stripe)
+            if (!site_face and charAt(col + d[0], row + d[1]) == '.') {
+                const line_s: Surface = .{ .color = .{ zone[0] * 0.9 + 0.06, zone[1] * 0.9 + 0.06, zone[2] * 0.9 + 0.06 }, .material = .painted, .roughness = 0.7 };
+                b.quad(.{ V(1.0, 0.004, 0.3), V(1.0, 0.004, 0.36), V(-1.0, 0.004, 0.36), V(-1.0, 0.004, 0.3) }, .{ .y = 1 }, line_s, 0.5);
+            }
             // a service conduit along lane walls above head height: runs
             // whole 3-cell blocks so it reads as continuous, with a clamp
             // per cell and now and then a junction box (all within 4 cm of
