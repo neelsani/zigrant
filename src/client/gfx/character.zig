@@ -420,7 +420,7 @@ pub fn build(
         }
         if (st.kick > 0) {
             const kk = st.kick * st.kick;
-            p.local[rig.n_chest].r = gltf.Quat.axisAngle(V(1, 0, 0), -0.07 * kk).mul(p.local[rig.n_chest].r);
+            p.local[rig.n_chest].r = gltf.Quat.axisAngle(V(1, 0, 0), -0.12 * kk).mul(p.local[rig.n_chest].r);
         }
     } else {
         tmp_pose = p.*;
