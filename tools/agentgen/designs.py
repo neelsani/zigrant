@@ -675,10 +675,16 @@ def coat_tails(body, hem=0.98, bottom=0.5, flare=0.05, t=0.012, open_w=0.035):
 
 
 def hood_up(head, t=0.014):
-    outer = Ellipsoid(v(0, 1.735, -0.022), (0.122, 0.135, 0.135))
+    # a three-panel hood: the crown peaks a little at the back, where the
+    # two side panels meet the centre strip
+    outer = Union([Ellipsoid(v(0, 1.735, -0.022), (0.122, 0.135, 0.135)),
+                   Ellipsoid(v(0, 1.79, -0.1), (0.07, 0.07, 0.075))], 0.04)
     inner = Ellipsoid(v(0, 1.735, -0.012), (0.106, 0.118, 0.12))
     face = Ellipsoid(v(0, 1.69, 0.12), (0.075, 0.105, 0.09))
     shell = Sub(Sub(outer, inner, 0.004), face, 0.012)
+    # a rolled edge round the face opening
+    rim = Inter([Sub(Ellipsoid(v(0, 1.69, 0.12), (0.092, 0.122, 0.107)), face, 0.004), Offset(outer, 0.005), Plane(v(0, -1, 0), -1.6)], 0.004)
+    shell = Union([shell, rim], 0.006)
     drape = Inter([Cone(v(0, 1.62, -0.03), v(0, 1.47, -0.04), 0.1, 0.15), Plane(v(0, 0, 1), 0.05)], 0.02)
     return Union([Inter([shell, Plane(v(0, -1, 0), -1.6)], 0.01), drape], 0.02)
 
@@ -884,7 +890,9 @@ def moth(J):
     L.append(Layer("coat", Union([jacket(body, 0.014, 0.96, 0.7, 0.006), coat_tails(body, 0.98, 0.42, 0.07)], 0.01), "cloth",
                    painter(lav, 0.85, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.22), ((1, 0, 0), 0.25), ((-1, 0, 0), 0.25)], stitch=True, extra=blocking(0xCDBE9A, side=False, yoke=1.42)),
                    weights=None))
-    L.append(Layer("hood", hood_up(head), "cloth", painter(0x5E5370, 0.9, 0.04, 14, 0.15, 0.5)))
+    # hood: panel seams either side of a centre strip, stitched
+    L.append(Layer("hood", hood_up(head), "cloth", painter(0x5E5370, 0.9, 0.04, 14, 0.15, 0.5,
+                                                          seams=[((1, 0, 0), 0.03), ((-1, 0, 0), 0.03)], stitch=True)))
     # the hair stays inside the hood (strands may frame the face opening)
     for Lr in L:
         if Lr.name == "hair":
