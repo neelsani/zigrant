@@ -285,6 +285,28 @@ def make_vesper():
     return Prop("vesper", L, (-0.1, -0.2, -0.53), (0.1, 0.14, 0.25), 0.0007, 110000)
 
 
+def barrel_hands(zc, y, r):
+    """Right hand on the grip; left hand wrapped round a barrel (axis z) of
+    radius r at height y: palm under it, fingers curling up the right side,
+    the thumb along the left."""
+    right, _, _ = rifle_hands()
+    R = r + 0.0095  # finger centreline radius
+    palm = Ellipsoid(v(-0.006, y - r - 0.014, zc + 0.01), (0.028, 0.014, 0.042), rot_xyz(0, 0.2, 0.25))
+    fingers = []
+    for i, dz in enumerate((-0.03, -0.008, 0.014, 0.034)):
+        r0 = 0.0102 - 0.0009 * abs(i - 1.2)
+        a0, a1, a2 = -1.9, -0.9, 0.1  # angles round the barrel (0 = right side, +up)
+        pts = [v(np.cos(a) * R, y + np.sin(a) * R, zc + dz - k * 0.003) for k, a in enumerate((a0, a1, a2))]
+        fingers.append(finger(pts[0], pts[1], pts[2], r0, r0 * 0.82))
+    ta = [np.pi + 0.9, np.pi + 0.25]
+    thumb = finger(v(np.cos(ta[0]) * R, y + np.sin(ta[0]) * R, zc + 0.03), v(np.cos(ta[1]) * R, y + np.sin(ta[1]) * R, zc + 0.0),
+                   v(np.cos(ta[1]) * R, y + np.sin(ta[1]) * R + 0.004, zc - 0.03), 0.0115, 0.009)
+    left = Union([palm, *fingers, thumb], 0.008)
+    cuffs = Union([Capsule(v(0.03, -0.075, 0.09), v(0.035, -0.09, 0.15), 0.034),
+                   Capsule(v(-0.03, y - r - 0.04, zc + 0.05), v(-0.055, y - r - 0.065, zc + 0.11), 0.034)], 0.004)
+    return right, left, cuffs
+
+
 def pump_hands(zc, dy=0.0):
     """Right hand on the grip; left hand cupping the pump from below
     (`dy` raises it for a higher fore-end)."""
@@ -627,7 +649,7 @@ def needle():
 
 
 def make_needle():
-    right, left, cuffs = pump_hands(-0.4, 0.035)
+    right, left, cuffs = barrel_hands(-0.4, 0.055, 0.015)
     return Prop("needle", needle() + glove_layers(right, left, cuffs), (-0.1, -0.16, -0.88), (0.1, 0.16, 0.33), 0.0008, 130000)
 
 
@@ -982,7 +1004,9 @@ PROPS = {"sting": make_sting, "halberd": make_halberd, "vesper": make_vesper, "b
 def build_prop(prop, out_path):
     t0 = time.time()
     V, Fc = extract(prop.field, prop.lo, prop.hi, prop.h)
-    V, Fc = decimate(V, Fc, prop.faces)
+    # PROP_FACES scales every prop's triangle budget (download size)
+    import os
+    V, Fc = decimate(V, Fc, int(prop.faces * float(os.environ.get("PROP_FACES", "0.42"))))
     print(f"  {prop.name}: mesh {len(V)} verts ({time.time() - t0:.0f} s)", flush=True)
     P, VL, Fc = cut_layers(prop, V, Fc)
     N = gradient(prop.field, P, 2e-4)

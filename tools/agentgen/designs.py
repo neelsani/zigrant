@@ -89,8 +89,8 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
         cr = smoothstep(0.05, 0.7, CAV)
         c = c * (1 - 0.3 * cr[:, None]) + c * np.array([0.9, 0.55, 0.5], F) * 0.3 * cr[:, None]
         # lips
-        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6495, 0.094], F)) / np.array([0.0265, 0.0087, 0.02], F), axis=1),
-                        np.linalg.norm((P - np.array([0, 1.639, 0.096], F)) / np.array([0.02, 0.011, 0.02], F), axis=1))
+        dl = np.minimum(np.linalg.norm((P - np.array([0, 1.6495, 0.091], F)) / np.array([0.0265, 0.0087, 0.013], F), axis=1),
+                        np.linalg.norm((P - np.array([0, 1.639, 0.0895], F)) / np.array([0.0205, 0.0098, 0.012], F), axis=1))
         lw = 1 - smoothstep(0.85, 1.15, dl)
         c = c * (1 - lw[:, None]) + lip * (0.9 + 0.1 * AO)[:, None] * lw[:, None]
         # brows
@@ -832,6 +832,10 @@ def moth(J):
                    painter(lav, 0.85, 0.035, 14, 0.12, 0.4, seams=[((0, 1, 0), 1.22), ((1, 0, 0), 0.25), ((-1, 0, 0), 0.25)], stitch=True),
                    weights=None))
     L.append(Layer("hood", hood_up(head), "cloth", painter(0x5E5370, 0.9, 0.04, 14, 0.15, 0.5)))
+    # the hair stays inside the hood (strands may frame the face opening)
+    for Lr in L:
+        if Lr.name == "hair":
+            Lr.node = Inter([Lr.node, Union([Ellipsoid(v(0, 1.735, -0.012), (0.104, 0.116, 0.118)), Ellipsoid(v(0, 1.69, 0.12), (0.07, 0.1, 0.085))], 0.01)], 0.004)
     L.append(Layer("mask", face_mask(head, 0.006, 1.685), "leather", painter(bone, 0.45, 0.04, 40, 0.15, 0.3, wear=0.3,
                                                                           seams=[((1, 0, 0), 0.0)])))
     L.append(Layer("maskglow", Inter([Offset(head.skin, 0.0075), Plane(v(0, 1, 0), 1.662), Plane(v(0, -1, 0), -1.656), Plane(v(0, 0, -1), -0.05)], 0.001), "emissive", glow_paint(0xC6A8FF)))
