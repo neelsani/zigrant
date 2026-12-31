@@ -180,6 +180,9 @@ float heightFor(int id, vec3 p, vec3 n) {
 void main() {
     int id = int(v_mat.x * 255.0 + 0.5);
     float ao = v_mat.w;
+    // skin scatters light under the surface, so its creases (eye sockets,
+    // nostrils, under the jaw) never go as dark as hard surfaces do
+    if (abs(v_mat.x * 255.0 - 6.0) < 0.5) ao = mix(ao, 1.0, 0.4);
     vec3 gn = normalize(v_nrm);
     vec3 n = gn;
     vec3 p = v_wpos;
