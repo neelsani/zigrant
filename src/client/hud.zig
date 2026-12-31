@@ -700,20 +700,34 @@ fn drawScope() void {
     const cx = W * 0.5;
     const cy = H * 0.5;
     const r = H * 0.45;
-    // black outside the circle, approximated with horizontal strips
+    // black outside the lens: a ring of quads out past the screen corners,
+    // with a soft feathered edge instead of stair steps
     const black: [4]f32 = .{ 0, 0, 0, 1 };
-    const strips = 90;
-    var i: usize = 0;
-    while (i < strips) : (i += 1) {
-        const y0 = cy - r + @as(f32, @floatFromInt(i)) * (2 * r / strips);
-        const y1 = y0 + 2 * r / strips + 1;
-        const yc = (y0 + y1) * 0.5 - cy;
-        const half = @sqrt(@max(r * r - yc * yc, 0));
-        rect(0, y0, cx - half, y1 - y0, black);
-        rect(cx + half, y0, W - (cx + half), y1 - y0, black);
+    const far = @sqrt(W * W + H * H);
+    const feather = 3 * S;
+    const segs = 180;
+    var k: usize = 0;
+    while (k < segs) : (k += 1) {
+        const a0 = @as(f32, @floatFromInt(k)) * (2 * std.math.pi / @as(f32, segs));
+        const a1 = @as(f32, @floatFromInt(k + 1)) * (2 * std.math.pi / @as(f32, segs));
+        const c0 = @cos(a0);
+        const s0 = @sin(a0);
+        const c1 = @cos(a1);
+        const s1 = @sin(a1);
+        const ri = r - feather;
+        // feather band: clear inside, opaque at the lens edge
+        sgl.c4f(0, 0, 0, 0);
+        sgl.v2f(cx + c0 * ri, cy + s0 * ri);
+        sgl.v2f(cx + c1 * ri, cy + s1 * ri);
+        sgl.c4f(0, 0, 0, 1);
+        sgl.v2f(cx + c1 * r, cy + s1 * r);
+        sgl.v2f(cx + c0 * r, cy + s0 * r);
+        // solid black out past the corners
+        sgl.v2f(cx + c0 * r, cy + s0 * r);
+        sgl.v2f(cx + c1 * r, cy + s1 * r);
+        sgl.v2f(cx + c1 * far, cy + s1 * far);
+        sgl.v2f(cx + c0 * far, cy + s0 * far);
     }
-    rect(0, 0, W, cy - r, black);
-    rect(0, cy + r, W, H - (cy + r), black);
     rect(cx - 0.5 * S, cy - r, 1 * S, 2 * r, black);
     rect(cx - r, cy - 0.5 * S, 2 * r, 1 * S, black);
     rect(cx - 2 * S, cy - 2 * S, 4 * S, 4 * S, .{ 1, 0.2, 0.2, 1 });
