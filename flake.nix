@@ -134,6 +134,7 @@
           zig build install $zigBuildFlags --prefix $TMPDIR/out
           mkdir -p $out
           cp $TMPDIR/out/web/zigrant.wasm $TMPDIR/out/web/zigrant.js $out/
+          cp -r $TMPDIR/out/web/art $out/art
           cp $TMPDIR/out/web/zigrant.html $out/index.html
           cp web/_headers $out/_headers
           runHook postInstall

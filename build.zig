@@ -120,6 +120,16 @@ pub fn build(b: *std.Build) !void {
         });
         link.step.dependOn(emsdk_setup);
         b.getInstallStep().dependOn(&link.step);
+        // the sculpted art is not embedded on the web (see assets.embed_art):
+        // the page fetches it from art/ next to itself
+        for ([_][]const u8{ "characters/agents", "props" }) |dir| {
+            b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+                .source_dir = b.path(b.fmt("assets/{s}", .{dir})),
+                .install_dir = .prefix,
+                .install_subdir = b.fmt("web/art/{s}", .{dir}),
+                .include_extensions = &.{".glb"},
+            }).step);
+        }
         const run_web = sokol.emRunStep(b, .{ .name = "zigrant", .emsdk = emsdk });
         run_web.step.dependOn(&link.step);
         b.step("run", "Open the web build in a browser").dependOn(&run_web.step);

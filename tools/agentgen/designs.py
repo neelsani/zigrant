@@ -93,6 +93,11 @@ def skin_paint(tone, head, brow_col, lip_col=None, blush=0.12, stubble=0.0, frec
                         np.linalg.norm((P - np.array([0, 1.639, 0.0895], F)) / np.array([0.0205, 0.0098, 0.012], F), axis=1))
         lw = 1 - smoothstep(0.85, 1.15, dl)
         c = c * (1 - lw[:, None]) + lip * (0.9 + 0.1 * AO)[:, None] * lw[:, None]
+        # where the lips meet: a soft dark line that defines the mouth on
+        # every skin tone
+        # (wide and soft: anything under ~3 vertex spacings turns to dots)
+        ml = (1 - smoothstep(0.0015, 0.0055, np.abs(P[:, 1] - 1.6452))) * (1 - smoothstep(0.012, 0.022, np.abs(P[:, 0]))) * smoothstep(0.084, 0.09, P[:, 2])
+        c *= (1 - 0.32 * ml)[:, None]
         # brows
         bd = brow_dist(P)
         bw = (1 - smoothstep(-0.001, 0.0012, bd)) * (0.75 + 0.25 * (np.sin(P[:, 0] * 2600 + P[:, 1] * 900) > -0.3))
@@ -886,7 +891,7 @@ def juniper(J):
 
 
 def wren(J):
-    body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0xA65448, seed=41)
+    body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0x7E3C3A, seed=41)
     yel, navy = 0xF2C230, 0x22304A
     hoodie = jacket(body, 0.016, 0.94, 0.66, 0.01, 0.0024)
     L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True)))

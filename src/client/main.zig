@@ -24,6 +24,7 @@ const skins = shared.skins;
 const mapmod = shared.map;
 const udp = shared.net.udp;
 const proto = shared.net.protocol;
+const artfetch = @import("artfetch.zig");
 const render = @import("render.zig");
 const hud = @import("hud.zig");
 const audio = @import("audio.zig");
@@ -433,6 +434,8 @@ export fn init() void {
     const map = mapmod.Map.init();
     state.r.init(&map);
     state.renderer_ready = true;
+    // web: the sculpted art streams in from art/ (desktop embeds it)
+    artfetch.start(&state.r);
     state.title_world = game.Game.init(0, .normal);
     setupTitleLineup(&state.title_world);
     if (state.showcase) |_| {
@@ -923,6 +926,7 @@ fn cycleSpectate() void {
 }
 
 export fn frame() void {
+    artfetch.frame();
     if (state.demo and sapp.mouseShown()) sapp.showMouse(false);
     // browser: the practice server runs in this page, ticked from here
     if (state.mode == .practice) state.local.pump();
@@ -1376,6 +1380,7 @@ export fn event(ev: [*c]const sapp.Event) void {
 
 export fn cleanup() void {
     stopSession();
+    artfetch.shutdown();
     audio.shutdown();
     sdtx.shutdown();
     sgl.shutdown();

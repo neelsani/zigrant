@@ -178,6 +178,12 @@ The first plain `zig build` for the web downloads the Emscripten SDK into
 load the `.wasm` from `file://`); `?practice&autopilot` on the URL passes
 those flags.
 
+The sculpted agents and weapons aren't embedded in the web build: they
+install next to the page under `art/`, and the game fetches them after it
+starts, drawing the mannequin and the simple gun until each file arrives.
+That keeps every file under the static host's per-file cap (Cloudflare's is
+25 MiB).
+
 Graphics go through Metal on macOS, Direct3D 11 on Windows, OpenGL 4.1 on
 Linux and WebGL2 in the browser. One set of GLSL shaders is compiled for all
 of them at build time. In the browser there are no UDP sockets or threads, so

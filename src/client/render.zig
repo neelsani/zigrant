@@ -504,52 +504,45 @@ pub const Renderer = struct {
         r.skin_vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true, .write_transient = true }, .size = rig.nverts * game.MAX_AGENTS * @sizeOf(mesh.Vertex), .label = "skin-verts" });
         std.log.info("character rig: {d} verts, {d} bones, {d} animations", .{ rig.nverts, rig.model.joints.len, rig.model.animations.len });
         r.rig = rig;
-        const sculpted = [_]struct { wpn.WeaponId, []const u8 }{
-            .{ .sting, assets.prop_sting },
-            .{ .halberd, assets.prop_halberd },
-            .{ .vesper, assets.prop_vesper },
-            .{ .breaker, assets.prop_breaker },
-            .{ .longshot, assets.prop_longshot },
-            .{ .mason, assets.prop_mason },
-            .{ .mistral, assets.prop_mistral },
-            .{ .thresher, assets.prop_thresher },
-            .{ .needle, assets.prop_needle },
-            .{ .rumble, assets.prop_rumble },
-            .{ .talon, assets.prop_talon },
-            .{ .wasp, assets.prop_wasp },
-            .{ .whisper, assets.prop_whisper },
-            .{ .brawler, assets.prop_brawler },
-            .{ .pinch, assets.prop_pinch },
-            .{ .hornet, assets.prop_hornet },
-            .{ .sentry, assets.prop_sentry },
-            .{ .lancer, assets.prop_lancer },
-            .{ .vulture, assets.prop_vulture },
-            .{ .torrent, assets.prop_torrent },
-            .{ .blade, assets.prop_blade },
+        for (assets.prop_glbs, 0..) |maybe, pi| if (maybe) |bytes| r.loadPropBytes(pi, bytes);
+        for (assets.agent_glbs, 0..) |maybe, ai| if (maybe) |bytes| r.loadAgentBytes(ai, bytes);
+    }
+
+    /// Upload sculpted prop `pi` (index into assets.prop_names) from glb
+    /// bytes: embedded at startup, or fetched later on the web. The bytes
+    /// may be freed afterwards.
+    pub fn loadPropBytes(r: *Renderer, pi: usize, bytes: []const u8) void {
+        const name = assets.prop_names[pi];
+        const wid = std.meta.stringToEnum(wpn.WeaponId, name) orelse {
+            std.log.err("prop {s}: no such weapon", .{name});
+            return;
         };
-        for (sculpted) |sp| {
-            if (gltf.loadPropMesh(rig_arena.allocator(), sp[1])) |pm| {
-                r.vm_props[@intFromEnum(sp[0])] = .{
-                    .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(pm.verts), .label = "prop" }),
-                    .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-idx" }),
-                    .count = @intCast(pm.indices.len),
-                };
-            } else |e| std.log.err("{s} prop failed to load ({s})", .{ @tagName(sp[0]), @errorName(e) });
-        }
+        const pm = gltf.loadPropMesh(rig_arena.allocator(), bytes) catch |e| {
+            std.log.err("{s} prop failed to load ({s})", .{ name, @errorName(e) });
+            return;
+        };
+        r.vm_props[@intFromEnum(wid)] = .{
+            .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(pm.verts), .label = "prop" }),
+            .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(pm.indices), .label = "prop-idx" }),
+            .count = @intCast(pm.indices.len),
+        };
+    }
+
+    /// Upload sculpted agent `ai` (roster order) from glb bytes; until it
+    /// arrives that agent is drawn with the mannequin and gear.
+    pub fn loadAgentBytes(r: *Renderer, ai: usize, bytes: []const u8) void {
+        const rig = r.rig orelse return;
         if (rig.model.joints.len > character.MAX_BONES) return;
-        for (assets.agent_glbs, 0..) |maybe, ai| {
-            const bytes = maybe orelse continue;
-            const am = gltf.loadAgentMesh(rig_arena.allocator(), bytes) catch |e| {
-                std.log.err("agent {d} mesh failed to load ({s})", .{ ai, @errorName(e) });
-                continue;
-            };
-            r.agent_gpu[ai] = .{
-                .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(am.verts), .label = "agent-verts" }),
-                .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(am.indices), .label = "agent-idx" }),
-                .count = @intCast(am.indices.len),
-            };
-            std.log.info("agent {s}: {d} verts, {d} tris", .{ agents.roster[ai].name, am.verts.len, am.indices.len / 3 });
-        }
+        const am = gltf.loadAgentMesh(rig_arena.allocator(), bytes) catch |e| {
+            std.log.err("agent {d} mesh failed to load ({s})", .{ ai, @errorName(e) });
+            return;
+        };
+        r.agent_gpu[ai] = .{
+            .vbuf = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(am.verts), .label = "agent-verts" }),
+            .ibuf = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(am.indices), .label = "agent-idx" }),
+            .count = @intCast(am.indices.len),
+        };
+        std.log.info("agent {s}: {d} verts, {d} tris", .{ agents.roster[ai].name, am.verts.len, am.indices.len / 3 });
     }
 
     fn ensureTargets(r: *Renderer) void {

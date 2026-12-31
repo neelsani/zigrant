@@ -1,43 +1,48 @@
 //! Embedded game assets. See CREDITS.md for sources and licenses.
 pub const mannequin_glb = @embedFile("characters/mannequin.glb");
 
-/// Sculpted first-person props (tools/agentgen/props.py): gun and hands in gun space.
-pub const prop_sting = @embedFile("props/sting.glb");
-pub const prop_halberd = @embedFile("props/halberd.glb");
-pub const prop_vesper = @embedFile("props/vesper.glb");
-pub const prop_breaker = @embedFile("props/breaker.glb");
-pub const prop_longshot = @embedFile("props/longshot.glb");
-pub const prop_mason = @embedFile("props/mason.glb");
-pub const prop_mistral = @embedFile("props/mistral.glb");
-pub const prop_thresher = @embedFile("props/thresher.glb");
-pub const prop_needle = @embedFile("props/needle.glb");
-pub const prop_rumble = @embedFile("props/rumble.glb");
-pub const prop_talon = @embedFile("props/talon.glb");
-pub const prop_wasp = @embedFile("props/wasp.glb");
-pub const prop_whisper = @embedFile("props/whisper.glb");
-pub const prop_brawler = @embedFile("props/brawler.glb");
-pub const prop_pinch = @embedFile("props/pinch.glb");
-pub const prop_hornet = @embedFile("props/hornet.glb");
-pub const prop_sentry = @embedFile("props/sentry.glb");
-pub const prop_lancer = @embedFile("props/lancer.glb");
-pub const prop_vulture = @embedFile("props/vulture.glb");
-pub const prop_torrent = @embedFile("props/torrent.glb");
-pub const prop_blade = @embedFile("props/blade.glb");
 
-/// Sculpted agents (tools/agentgen), in roster order; null where an agent
-/// has not been generated yet (it falls back to the mannequin and gear).
-pub const agent_glbs = [_]?[]const u8{
-    @embedFile("characters/agents/kestrel.glb"),
-    @embedFile("characters/agents/moth.glb"),
-    @embedFile("characters/agents/basalt.glb"),
-    @embedFile("characters/agents/juniper.glb"),
-    @embedFile("characters/agents/wren.glb"),
-    @embedFile("characters/agents/vex.glb"),
-    @embedFile("characters/agents/cinder.glb"),
-    @embedFile("characters/agents/halcyon.glb"),
-    @embedFile("characters/agents/rook.glb"),
-    @embedFile("characters/agents/sable.glb"),
+const builtin = @import("builtin");
+
+/// The sculpted art (agents and first-person weapons) is embedded in the
+/// desktop binary. The web build fetches it at startup instead: every file
+/// a static host serves has a size cap (Cloudflare: 25 MiB), and the wasm
+/// would pass it with the art inside. The files install next to the page,
+/// under `art/` (see build.zig).
+pub const embed_art = builtin.os.tag != .emscripten;
+
+fn art(comptime path: []const u8) ?[]const u8 {
+    return if (embed_art) @embedFile(path) else null;
+}
+
+/// Sculpted agents (tools/agentgen), in roster order: the path under
+/// assets/ (and under art/ on the web), and the bytes when embedded.
+pub const agent_files = [_][]const u8{
+    "characters/agents/kestrel.glb",
+    "characters/agents/moth.glb",
+    "characters/agents/basalt.glb",
+    "characters/agents/juniper.glb",
+    "characters/agents/wren.glb",
+    "characters/agents/vex.glb",
+    "characters/agents/cinder.glb",
+    "characters/agents/halcyon.glb",
+    "characters/agents/rook.glb",
+    "characters/agents/sable.glb",
 };
+pub const agent_glbs = blk: {
+    var out: [agent_files.len]?[]const u8 = undefined;
+    for (agent_files, 0..) |f, i| out[i] = art(f);
+    break :blk out;
+};
+
+/// Sculpted first-person weapons (tools/agentgen/props.py), by weapon id.
+pub const prop_names = [_][]const u8{ "sting", "halberd", "vesper", "breaker", "longshot", "mason", "mistral", "thresher", "needle", "rumble", "talon", "wasp", "whisper", "brawler", "pinch", "hornet", "sentry", "lancer", "vulture", "torrent", "blade" };
+pub const prop_glbs = blk: {
+    var out: [prop_names.len]?[]const u8 = undefined;
+    for (prop_names, 0..) |n, i| out[i] = art("props/" ++ n ++ ".glb");
+    break :blk out;
+};
+
 
 pub const Material = struct {
     albedo: []const u8,

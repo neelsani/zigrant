@@ -174,9 +174,9 @@ class Head:
         # pushing forward
         lw = 0.0235 * f["lips"]
         lips = Union([
-            Ellipsoid(v(0, 1.6495, 0.0905), (lw, 0.0064 if not female else 0.0074, 0.0078)),
-            *(Ellipsoid(v(s * lw * 0.4, 1.6505, 0.0905), (lw * 0.5, 0.0058, 0.0075)) for s in (-1, 1)),  # cupid's bow
-            Ellipsoid(v(0, 1.639, 0.0885), (lw * 0.8, 0.0078 if not female else 0.009, 0.0082)),
+            Ellipsoid(v(0, 1.6495, 0.0918), (lw, 0.0064 if not female else 0.0074, 0.0082)),
+            *(Ellipsoid(v(s * lw * 0.4, 1.6505, 0.0918), (lw * 0.5, 0.0058, 0.0079)) for s in (-1, 1)),  # cupid's bow
+            Ellipsoid(v(0, 1.639, 0.0898), (lw * 0.8, 0.0078 if not female else 0.009, 0.0086)),
             Cone(v(0, 1.665, 0.102), v(0, 1.655, 0.104), 0.004, 0.005),  # philtrum
         ], 0.006)
         head = Union([head, lips], 0.006)
