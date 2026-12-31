@@ -62,7 +62,14 @@ fn floorSurface(ch: u8, col: i32, row: i32) Surface {
         'a' => .{ .color = hex(0x7A7874), .material = .slab, .roughness = 0.85 },
         'd' => .{ .color = hex(0x75787A), .material = .slab, .roughness = 0.85 },
         // lanes: troweled concrete
-        else => .{ .color = mixc(hex(0x6C6A66), hex(0x75736E), v), .material = .slab, .roughness = 0.7 },
+        // lanes: troweled concrete; slab to slab the pour varies, and now
+        // and then a newer, cooler replacement slab
+        else => blk: {
+            const h = hash(col, row);
+            const h2 = hash(col * 7 + 3, row * 13 + 5);
+            if (h2 < 0.12) break :blk .{ .color = mixc(hex(0x7D7C7A), hex(0x858481), h), .material = .slab, .roughness = 0.82 };
+            break :blk .{ .color = mixc(hex(0x635F5A), hex(0x7A7771), h), .material = .slab, .roughness = 0.58 + 0.2 * h2 };
+        },
     };
 }
 
