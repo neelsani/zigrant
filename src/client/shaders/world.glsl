@@ -456,7 +456,9 @@ void main() {
     ambient += env * Fr * ao * fog.z;
 
     // soft rim to separate characters from the background
-    ambient += misc.w * pow(1.0 - NdV, 3.0) * sky_horizon.rgb * 0.5 * ao * ao;
+    // (hair: not in the grooves between clumps, where it drew white lines)
+    float rim_k = id == 15 ? smoothstep(0.55, 0.95, ao) : 1.0;
+    ambient += misc.w * pow(1.0 - NdV, 3.0) * sky_horizon.rgb * 0.5 * ao * ao * rim_k;
     // bounce from the sunlit floor: vertical faces near the ground pick up
     // a warm fill (strongest at the foot, fading with height)
     {
