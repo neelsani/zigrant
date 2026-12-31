@@ -515,6 +515,17 @@ pub const Renderer = struct {
             .{ .thresher, assets.prop_thresher },
             .{ .needle, assets.prop_needle },
             .{ .rumble, assets.prop_rumble },
+            .{ .talon, assets.prop_talon },
+            .{ .wasp, assets.prop_wasp },
+            .{ .whisper, assets.prop_whisper },
+            .{ .brawler, assets.prop_brawler },
+            .{ .pinch, assets.prop_pinch },
+            .{ .hornet, assets.prop_hornet },
+            .{ .sentry, assets.prop_sentry },
+            .{ .lancer, assets.prop_lancer },
+            .{ .vulture, assets.prop_vulture },
+            .{ .torrent, assets.prop_torrent },
+            .{ .blade, assets.prop_blade },
         };
         for (sculpted) |sp| {
             if (gltf.loadPropMesh(rig_arena.allocator(), sp[1])) |pm| {
@@ -1382,8 +1393,11 @@ pub const Renderer = struct {
         const vm = &r.vm;
         vm.shots +%= 1;
         // fast autos build up less per shot but don't fully settle between
-        vm.back_v += 0.55 * kick;
-        vm.pitch_v += 9.0 * kick;
+        // the kick is mostly push-back along the barrel; the camera already
+        // climbs with the real recoil, so the gun only tips a little on
+        // top of it (or it would point above where the bullets go)
+        vm.back_v += 0.6 * kick;
+        vm.pitch_v += 2.6 * kick;
         const side: f32 = if (r.rand() < 0.5) -1 else 1;
         vm.roll_v += side * (1.5 + r.rand() * 2.0) * kick;
     }
@@ -1402,7 +1416,7 @@ pub const Renderer = struct {
             spring(&vm.dip, &vm.dip_v, 120, 14, h);
         }
         vm.back = m.clamp(vm.back, -0.02, 0.09);
-        vm.pitch = m.clamp(vm.pitch, -0.1, 0.45);
+        vm.pitch = m.clamp(vm.pitch, -0.05, 0.09);
         // the gun trails the mouse a little, then catches up
         const dt = @max(r.frame_dt, 1e-4);
         const dyaw = m.wrapAngle(view.yaw - vm.last_yaw);

@@ -676,8 +676,307 @@ def make_rumble():
     return Prop("rumble", rumble() + glove_layers(right, left, cuffs), (-0.11, -0.16, -0.8), (0.1, 0.16, 0.3), 0.0008, 140000)
 
 
+GRAPHITE, CREAM, STEEL = 0x4A4F57, 0xCFC6B2, 0x2A2D32
+
+
+def pistol_frame(grip_rake=-0.3, mag_ext=0.0):
+    """Lower frame shared by Zigrant's sidearms: dust cover, trigger guard,
+    raked grip (optionally an extended magazine) and stippled panels."""
+    frame = Box(v(0, 0.016, -0.06), (0.0115, 0.009, 0.088), 0.003)
+    guard = Sub(Box(v(0, -0.002, -0.028), (0.0075, 0.016, 0.028), 0.008), Box(v(0, -0.0, -0.025), (0.009, 0.011, 0.021), 0.006), 0.002)
+    guard = Inter([guard, hs((0, -1, 0), -0.012)], 0.001)
+    grip = Box(v(0, -0.04, 0.032), (0.0135, 0.05, 0.022), 0.008, rot_xyz(grip_rake, 0, 0))
+    parts = [frame, guard, grip]
+    mag = None
+    if mag_ext:
+        mag = Box(v(0, -0.09 - mag_ext * 0.5, 0.047 + mag_ext * 0.15), (0.011, mag_ext * 0.5 + 0.006, 0.017), 0.004, rot_xyz(grip_rake, 0, 0))
+    panel = Union([Inter([Offset(grip, 0.0007), hs((sx, 0, 0), 0.009), hs((0, 1, 0.3), -0.075), hs((0, -1, -0.3), 0.0)], 0.001) for sx in (-1, 1)], 0)
+    panel = Displace(panel, lambda p: (vnoise(p * 2200) - 0.5) * 0.0005)
+    trigger = Capsule(v(0, 0.008, -0.022), v(0, -0.008, -0.026), 0.0028)
+    return Union(parts, 0.004), panel, trigger, mag
+
+
+def sidearm_layers(top, frame, panel, trigger, extra_steel=None, cream_part=None, glow=None, mag=None, top_mat="metal"):
+    L = [Layer("top", top, top_mat, painter(GRAPHITE, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+         Layer("frame", frame, "rubber", painter(0x2A2C30, 0.6, 0.02, 25, 0.1, 0.3, wear=0.2)),
+         Layer("grip panels", panel, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+         Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2))]
+    if extra_steel is not None:
+        L.append(Layer("steel", extra_steel, "metal", painter(STEEL, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)))
+    if cream_part is not None:
+        L.append(Layer("cream", cream_part, "rubber", painter(CREAM, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)))
+    if mag is not None:
+        L.append(Layer("mag", mag, "rubber", painter(0x1E2024, 0.6, 0.02, 25, 0.1, 0.3, wear=0.2)))
+    if glow is not None:
+        L.append(Layer("glow", glow, "emissive", glow_paint(0x46E0FF)))
+    return L
+
+
+def sights_for(z_front, y=0.0565):
+    s_ = Union([Box(v(0, y, z_front), (0.0022, 0.0028, 0.003), 0.001), Box(v(0, y + 0.0005, 0.03), (0.008, 0.003, 0.004), 0.001)], 0)
+    return Sub(s_, Box(v(0, y + 0.0035, 0.03), (0.0022, 0.003, 0.006)), 0.0005)
+
+
+def talon():
+    """Heavier service pistol: squared slide with a deep accent groove,
+    front serrations and an under-barrel light."""
+    slide = Box(v(0, 0.039, -0.07), (0.013, 0.016, 0.105), 0.0025)
+    for sx in (-1, 1):
+        slide = Sub(slide, Box(v(sx * 0.0135, 0.04, -0.07), (0.0025, 0.0022, 0.085), 0.001), 0.0008)  # groove
+        for i in range(3):
+            slide = Sub(slide, Box(v(sx * 0.0138, 0.04, -0.15 + i * 0.008), (0.0022, 0.011, 0.0022), 0.0007), 0.0006)
+            slide = Sub(slide, Box(v(sx * 0.0138, 0.04, 0.012 + i * 0.008), (0.0022, 0.011, 0.0022), 0.0007), 0.0006)
+    slide = Sub(slide, Box(v(0.012, 0.048, -0.05), (0.004, 0.006, 0.016), 0.001), 0.001)
+    slide = Sub(slide, Capsule(v(0, 0.038, -0.2), v(0, 0.038, -0.17), 0.0036), 0.001)
+    frame, panel, trigger, _ = pistol_frame()
+    lightbox = Box(v(0, 0.006, -0.13), (0.011, 0.009, 0.026), 0.004)
+    lens = Inter([Offset(lightbox, 0.0004), hs((0, 0, -1), 0.152)], 0)
+    groove = Union([Inter([Offset(slide, 0.0003), hs((sx, 0, 0), 0.012), hs((0, 1, 0), 0.0385), hs((0, -1, 0), -0.0415), hs((0, 0, 1), -0.15), hs((0, 0, -1), 0.0)], 0) for sx in (-1, 1)], 0)
+    L = sidearm_layers(slide, frame, panel, trigger, extra_steel=sights_for(-0.168), cream_part=lightbox, glow=Union([lens, groove], 0))
+    L.append(Layer("dot", Sphere(v(0, 0.0592, -0.1655), 0.0012), "emissive", glow_paint(0x9CFF6A)))
+    return L
+
+
+def wasp():
+    """Machine pistol: a short boxy slide with a ported nose, a long
+    extended magazine and a cream frame."""
+    slide = Box(v(0, 0.039, -0.08), (0.0125, 0.015, 0.11), 0.003)
+    for i in range(3):
+        slide = Sub(slide, Box(v(0, 0.056, -0.165 + i * 0.012), (0.0035, 0.004, 0.0035), 0.001), 0.0008)  # ports
+    slide = Sub(slide, Box(v(0.012, 0.047, -0.05), (0.004, 0.006, 0.016), 0.001), 0.001)
+    slide = Sub(slide, Capsule(v(0, 0.038, -0.22), v(0, 0.038, -0.18), 0.0034), 0.001)
+    frame, panel, trigger, mag = pistol_frame(mag_ext=0.06)
+    light = Union([Inter([Offset(slide, 0.0004), hs((sx, 0, 0), 0.012), hs((0, 1, 0), 0.0275), hs((0, -1, 0), -0.0305), hs((0, 0, 1), -0.17), hs((0, 0, -1), 0.0)], 0) for sx in (-1, 1)], 0)
+    L = sidearm_layers(slide, frame, panel, trigger, extra_steel=sights_for(-0.18), glow=light, mag=mag)
+    L[1] = Layer("frame", frame, "rubber", painter(CREAM, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2))
+    return L
+
+
+def whisper():
+    """Long-slide pistol with an integral cream suppressor."""
+    slide = Box(v(0, 0.039, -0.08), (0.0118, 0.0148, 0.11), 0.003)
+    for sx in (-1, 1):
+        slide = Sub(slide, Box(v(sx * 0.0135, 0.054, -0.08), (0.005, 0.005, 0.12), 0, rot_xyz(0, 0, sx * 0.785)), 0.0012)
+    slide = Sub(slide, Box(v(0.0115, 0.047, -0.05), (0.004, 0.006, 0.016), 0.001), 0.001)
+    can = Cone(v(0, 0.038, -0.185), v(0, 0.038, -0.29), 0.0125, 0.0118)
+    for i in range(5):
+        can = Sub(can, Torus(v(0, 0.038, -0.2 - i * 0.018), (0, 0, 1), 0.0128, 0.0018), 0.0008)
+    cap = Sub(Cone(v(0, 0.038, -0.286), v(0, 0.038, -0.293), 0.012, 0.011), Capsule(v(0, 0.038, -0.31), v(0, 0.038, -0.28), 0.0035), 0.0008)
+    frame, panel, trigger, _ = pistol_frame(-0.25)
+    light = Inter([Offset(slide, 0.0004), hs((0, 1, 0), 0.0275), hs((0, -1, 0), -0.0305), hs((0, 0, 1), -0.17), hs((0, 0, -1), 0.01)], 0)
+    return sidearm_layers(slide, frame, panel, trigger, extra_steel=Union([sights_for(-0.17), cap], 0), cream_part=can, glow=light)
+
+
+def brawler():
+    """Revolver: a six-shot fluted cylinder, a heavy barrel with a top
+    rib, a spur hammer and a rounded grip."""
+    cyl_c, cyl_r = v(0, 0.033, -0.035), 0.019
+    cyl = Cone(cyl_c + v(0, 0, 0.022), cyl_c + v(0, 0, -0.022), cyl_r, cyl_r)
+    for i in range(6):
+        a_ = i / 6 * np.pi * 2 + np.pi / 6
+        cyl = Sub(cyl, Capsule(cyl_c + v(np.cos(a_) * cyl_r, np.sin(a_) * cyl_r, 0.014), cyl_c + v(np.cos(a_) * cyl_r, np.sin(a_) * cyl_r, -0.014), 0.0042), 0.001)
+    frame_top = Union([Box(v(0, 0.04, -0.035), (0.009, 0.026, 0.03), 0.004), Box(v(0, 0.052, 0.0), (0.008, 0.012, 0.02), 0.004)], 0.004)
+    barrel = Union([Box(v(0, 0.04, -0.14), (0.0085, 0.013, 0.075), 0.004), Box(v(0, 0.056, -0.13), (0.0035, 0.004, 0.08), 0.0012)], 0.003)
+    barrel = Sub(barrel, Capsule(v(0, 0.04, -0.23), v(0, 0.04, -0.2), 0.0045), 0.001)
+    hammer = Union([Box(v(0, 0.06, 0.022), (0.003, 0.008, 0.006), 0.0015, rot_xyz(-0.5, 0, 0))], 0)
+    guard = Sub(Box(v(0, -0.002, -0.02), (0.0065, 0.016, 0.024), 0.008), Box(v(0, 0.0, -0.018), (0.008, 0.011, 0.017), 0.006), 0.002)
+    guard = Inter([guard, hs((0, -1, 0), -0.012)], 0.001)
+    grip = Ellipsoid(v(0, -0.035, 0.035), (0.013, 0.05, 0.022), rot_xyz(-0.35, 0, 0))
+    panel = Union([Inter([Offset(grip, 0.0007), hs((sx, 0, 0), 0.008), hs((0, 1, 0.3), -0.07)], 0.001) for sx in (-1, 1)], 0)
+    trigger = Capsule(v(0, 0.008, -0.016), v(0, -0.008, -0.02), 0.0028)
+    sights = Union([Box(v(0, 0.062, -0.205), (0.0022, 0.004, 0.004), 0.001), Box(v(0, 0.066, 0.01), (0.006, 0.003, 0.004), 0.001)], 0)
+    sights = Sub(sights, Box(v(0, 0.069, 0.01), (0.0022, 0.003, 0.006)), 0.0005)
+    light = Union([Inter([Offset(barrel, 0.0004), hs((sx, 0, 0), 0.008), hs((0, 1, 0), 0.0385), hs((0, -1, 0), -0.0415), hs((0, 0, 1), -0.2), hs((0, 0, -1), 0.08)], 0) for sx in (-1, 1)], 0)
+    L = sidearm_layers(Union([frame_top, barrel], 0.004), Union([guard], 0), Union([panel], 0), trigger, extra_steel=Union([cyl, hammer, sights], 0.002), glow=light)
+    L.append(Layer("grip", Sub(grip, Union([panel], 0), 0), "rubber", painter(CREAM, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)))
+    return L
+
+
+def pinch():
+    """Pocket shotgun: two stacked stubby barrels in a squared shroud, a
+    break-open hinge and a short grip."""
+    shroud = Box(v(0, 0.04, -0.1), (0.0145, 0.022, 0.09), 0.004)
+    for sy in (0.032, 0.05):
+        shroud = Sub(shroud, Capsule(v(0, sy, -0.21), v(0, sy, -0.17), 0.0062), 0.001)
+    for i in range(3):
+        for sx in (-1, 1):
+            shroud = Sub(shroud, Box(v(sx * 0.0145, 0.041, -0.155 + i * 0.022), (0.003, 0.012, 0.006), 0.002), 0.001)
+    hinge = Cone(v(-0.016, 0.02, -0.02), v(0.016, 0.02, -0.02), 0.006, 0.006)
+    frame, panel, trigger, _ = pistol_frame(-0.32)
+    rib = Box(v(0, 0.0625, -0.1), (0.003, 0.0025, 0.08), 0.001)
+    bead = Sphere(v(0, 0.066, -0.185), 0.0022)
+    light = Union([Inter([Offset(shroud, 0.0004), hs((sx, 0, 0), 0.013), hs((0, 1, 0), 0.0225), hs((0, -1, 0), -0.026), hs((0, 0, 1), -0.18), hs((0, 0, -1), 0.03)], 0) for sx in (-1, 1)], 0)
+    L = sidearm_layers(shroud, frame, panel, trigger, extra_steel=Union([hinge, rib], 0), glow=light)
+    L.append(Layer("bead", bead, "emissive", glow_paint(0xFFB040)))
+    return L
+
+
+def make_sidearm(name, fn, zlo):
+    def mk():
+        right, left, cuffs = pistol_hands()
+        return Prop(name, fn() + glove_layers(right, left, cuffs), (-0.08, -0.16, zlo), (0.08, 0.09, 0.18), 0.0007, 80000)
+    return mk
+
+
+def long_layers(body, cream_part, steel, polymer, panel, trigger, glow, extra=None):
+    L = [Layer("body", body, "metal", painter(GRAPHITE, 0.38, 0.02, 30, 0.12, 0.3, wear=0.45, wear_col=0x8A8F96)),
+         Layer("cream", cream_part, "rubber", painter(CREAM, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2)),
+         Layer("steel", steel, "metal", painter(STEEL, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4, wear_col=0x8A8F96)),
+         Layer("polymer", polymer, "rubber", painter(0x2A2C30, 0.65, 0.02, 30, 0.1, 0.3, wear=0.2)),
+         Layer("grip panels", panel, "rubber", painter(0x3A3834, 0.85, 0.03, 60, 0.1, 0.3)),
+         Layer("trigger", trigger, "metal", painter(0x1A1B1E, 0.4, 0.02, 30, 0.1, 0.2)),
+         Layer("light", glow, "emissive", glow_paint(0x46E0FF))]
+    return L + (extra or [])
+
+
+def side_light(shape, y0, y1, z0, z1):
+    return Inter([Offset(shape, 0.0004), hs((0, 1, 0), y0), hs((0, -1, 0), -y1), hs((0, 0, 1), z0), hs((0, 0, -1), -z1)], 0)
+
+
+def scope_parts(sc_y, sc_z, r, ln):
+    sc = Union([Cone(v(0, sc_y, sc_z + ln), v(0, sc_y, sc_z - ln), r, r),
+                Cone(v(0, sc_y, sc_z - ln), v(0, sc_y, sc_z - ln - 0.05), r * 1.1, r * 1.4)], 0.004)
+    sc = Sub(sc, Capsule(v(0, sc_y, sc_z - ln - 0.07), v(0, sc_y, sc_z - ln - 0.045), r * 1.25), 0.002)
+    rings = Union([Box(v(0, sc_y - r - 0.01, sc_z + z), (r * 0.8, 0.012, 0.006), 0.003) for z in (-ln * 0.6, ln * 0.6)], 0)
+    ring = Sub(Cone(v(0, sc_y, sc_z - ln - 0.048), v(0, sc_y, sc_z - ln - 0.051), r * 1.42, r * 1.42), Capsule(v(0, sc_y, sc_z - ln - 0.1), v(0, sc_y, sc_z - ln), r * 1.25), 0)
+    return Union([sc, rings], 0.003), ring
+
+
+def hornet():
+    body = Box(v(0, 0.04, -0.1), (0.021, 0.04, 0.12), 0.007)
+    top = Inter([Offset(body, 0.002), hs((0, 1, 0), 0.06), hs((0, 0, 1), -0.21)], 0.003)
+    body = Sub(body, Box(v(0.021, 0.05, -0.06), (0.004, 0.008, 0.022), 0.002), 0.0015)
+    barrel = Cone(v(0, 0.048, -0.2), v(0, 0.048, -0.37), 0.0095, 0.0095)
+    comp = Sub(Box(v(0, 0.048, -0.35), (0.012, 0.012, 0.02), 0.004), Capsule(v(0, 0.048, -0.4), v(0, 0.048, -0.33), 0.0055), 0.001)
+    mag = Box(v(0, -0.035, -0.1), (0.012, 0.04, 0.018), 0.005)
+    grip, panel, guardt, trigger = common_lower()
+    stock = Union([Capsule(v(0, 0.06, 0.05), v(0, 0.05, 0.19), 0.006), Capsule(v(0, 0.01, 0.05), v(0, 0.02, 0.19), 0.006), Box(v(0, 0.035, 0.195), (0.017, 0.04, 0.007), 0.004)], 0.003)
+    sights = Union([Box(v(0, 0.1, -0.05), (0.01, 0.012, 0.014), 0.003), Box(v(0, 0.098, -0.19), (0.006, 0.012, 0.005), 0.002)], 0)
+    sights = Sub(sights, Union([Capsule(v(0, 0.103, -0.08), v(0, 0.103, -0.02), 0.0052), Box(v(0, 0.108, -0.19), (0.0026, 0.01, 0.01))], 0), 0.001)
+    return long_layers(body, top, Union([barrel, comp, stock, sights], 0.0015), Union([mag, grip, guardt], 0.003), panel, trigger, side_light(body, 0.03, 0.034, -0.2, -0.04))
+
+
+def marksman(heavy):
+    recv = Box(v(0, 0.045, -0.09), (0.023 if heavy else 0.021, 0.042, 0.18), 0.006)
+    for sx in (-1, 1):
+        recv = Sub(recv, Box(v(sx * 0.026, 0.087, -0.09), (0.011, 0.011, 0.2), 0, rot_xyz(0, 0, sx * 0.785)), 0.002)
+    recv = Sub(recv, Box(v(0.023, 0.055, -0.03), (0.004, 0.009, 0.03), 0.002), 0.0015)
+    fore = Box(v(0, 0.048, -0.38), (0.022, 0.03, 0.12), 0.009)
+    if heavy:
+        for i in range(4):
+            for sx in (-1, 1):
+                fore = Sub(fore, Box(v(sx * 0.022, 0.05, -0.3 - i * 0.045), (0.006, 0.012, 0.012), 0.004), 0.0015)
+    else:
+        for sx in (-1, 1):
+            fore = Sub(fore, Box(v(sx * 0.022, 0.05, -0.38), (0.006, 0.006, 0.1), 0.003), 0.0015)
+    barrel = Cone(v(0, 0.052, -0.45), v(0, 0.052, -0.72), 0.011, 0.0105)
+    tip = Sub(Box(v(0, 0.052, -0.705), (0.016 if heavy else 0.013, 0.014, 0.025), 0.004), Capsule(v(0, 0.052, -0.76), v(0, 0.052, -0.68), 0.006), 0.001)
+    if heavy:
+        for sx in (-1, 1):
+            tip = Sub(tip, Box(v(sx * 0.016, 0.052, -0.705), (0.004, 0.008, 0.014), 0.002), 0.001)
+    mag = Box(v(0, -0.03, -0.12), (0.014, 0.035, 0.03), 0.005)
+    grip, panel, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.04, 0.13), (0.02, 0.033, 0.05), 0.008), Box(v(0, 0.03, 0.23), (0.02, 0.058, 0.055), 0.012, rot_xyz(0.08, 0, 0))], 0.012)
+    if heavy:
+        stock = Sub(stock, Box(v(0, 0.025, 0.225), (0.03, 0.026, 0.03), 0.012, rot_xyz(0.08, 0, 0)), 0.003)
+    butt = Box(v(0, 0.028, 0.29), (0.021, 0.062, 0.008), 0.005, rot_xyz(0.08, 0, 0))
+    scope, ring = scope_parts(0.12, -0.05, 0.0145, 0.07)
+    rail = Box(v(0, 0.02, -0.4), (0.008, 0.004, 0.08), 0.0015) if heavy else Sphere(v(0, 0.02, -0.4), 0.0001)
+    return long_layers(Union([recv, stock], 0.004), fore, Union([barrel, tip, scope, rail], 0.0015), Union([mag, grip, guardt, butt], 0.003), panel, trigger,
+                       Union([side_light(recv, 0.03, 0.034, -0.24, -0.04), ring], 0))
+
+
+def vulture():
+    recv = Box(v(0, 0.045, -0.12), (0.025, 0.045, 0.2), 0.007)
+    for sx in (-1, 1):
+        recv = Sub(recv, Box(v(sx * 0.028, 0.09, -0.12), (0.012, 0.012, 0.22), 0, rot_xyz(0, 0, sx * 0.785)), 0.002)
+    barrels = Union([Cone(v(0, y, -0.3), v(0, y, -0.86), 0.0105, 0.0098) for y in (0.035, 0.062)], 0.004)
+    shroud = Box(v(0, 0.048, -0.5), (0.02, 0.028, 0.16), 0.008)
+    for i in range(4):
+        for sx in (-1, 1):
+            shroud = Sub(shroud, Box(v(sx * 0.02, 0.048, -0.39 - i * 0.07), (0.005, 0.016, 0.018), 0.005), 0.0015)
+    tip = Sub(Box(v(0, 0.0485, -0.85), (0.016, 0.03, 0.02), 0.005), Union([Capsule(v(0, y, -0.9), v(0, y, -0.82), 0.0055) for y in (0.035, 0.062)], 0), 0.001)
+    mag = Box(v(0, -0.03, -0.13), (0.015, 0.035, 0.032), 0.005)
+    grip, panel, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.04, 0.13), (0.021, 0.035, 0.05), 0.008), Box(v(0, 0.03, 0.24), (0.021, 0.062, 0.065), 0.012, rot_xyz(0.08, 0, 0))], 0.012)
+    stock = Sub(stock, Box(v(0, 0.025, 0.235), (0.03, 0.03, 0.035), 0.014, rot_xyz(0.08, 0, 0)), 0.003)
+    butt = Box(v(0, 0.026, 0.31), (0.022, 0.066, 0.008), 0.005, rot_xyz(0.08, 0, 0))
+    scope, ring = scope_parts(0.128, -0.08, 0.018, 0.1)
+    return long_layers(Union([recv, stock], 0.004), shroud, Union([barrels, tip, scope], 0.0015), Union([mag, grip, guardt, butt], 0.003), panel, trigger,
+                       Union([side_light(recv, 0.03, 0.034, -0.3, -0.04), ring], 0))
+
+
+def torrent():
+    recv = Box(v(0, 0.045, -0.1), (0.029, 0.047, 0.21), 0.008)
+    for i in range(6):
+        for sx in (-1, 1):
+            recv = Sub(recv, Box(v(sx * 0.029, 0.07, -0.25 + i * 0.03), (0.004, 0.008, 0.008), 0.003), 0.0012)
+    cover = Box(v(0, 0.098, -0.1), (0.026, 0.009, 0.13), 0.006)
+    beltbox = Box(v(0, -0.045, -0.15), (0.03, 0.05, 0.06), 0.008)
+    beltbox = Sub(beltbox, Union([Box(v(sx * 0.031, -0.045, -0.15), (0.004, 0.035, 0.045), 0.004) for sx in (-1, 1)], 0), 0.0015)
+    sink = Cone(v(0, 0.052, -0.31), v(0, 0.052, -0.8), 0.016, 0.016)
+    for i in range(14):
+        sink = Sub(sink, Torus(v(0, 0.052, -0.34 - i * 0.032), (0, 0, 1), 0.017, 0.0035), 0.001)
+    barrel = Cone(v(0, 0.052, -0.78), v(0, 0.052, -0.86), 0.011, 0.011)
+    hider = Sub(Box(v(0, 0.052, -0.845), (0.015, 0.015, 0.02), 0.005), Capsule(v(0, 0.052, -0.88), v(0, 0.052, -0.82), 0.006), 0.001)
+    handle = Union([Capsule(v(0, 0.13, -0.2), v(0, 0.13, -0.05), 0.008), Capsule(v(0, 0.104, -0.2), v(0, 0.13, -0.2), 0.007), Capsule(v(0, 0.104, -0.05), v(0, 0.13, -0.05), 0.007)], 0.004)
+    grip, panel, guardt, trigger = common_lower()
+    stock = Union([Box(v(0, 0.04, 0.14), (0.023, 0.036, 0.05), 0.008), Box(v(0, 0.03, 0.235), (0.023, 0.062, 0.05), 0.012)], 0.012)
+    butt = Box(v(0, 0.03, 0.29), (0.024, 0.066, 0.008), 0.005)
+    counter = Union([Sphere(v(0.0312, -0.08 + i * 0.012, -0.15), 0.0026) for i in range(5)], 0)
+    return long_layers(Union([recv, stock, cover], 0.004), beltbox, Union([sink, barrel, hider, handle], 0.0015), Union([grip, guardt, butt], 0.003), panel, trigger,
+                       Union([side_light(recv, 0.02, 0.024, -0.3, -0.06), counter], 0))
+
+
+def blade():
+    """Zigrant's knife: a graphite blade with a swept spine and a cyan edge
+    line, a cream handle with grip rings, held in the right fist."""
+    # blade along -z, edge down, from the guard at z -0.03
+    b = Inter([Box(v(0, 0.0, -0.12), (0.0028, 0.02, 0.09), 0.001),
+               hs((0, -1, -0.35), 0.0 - 0.02 - 0.17 * 0.35 + 0.005),  # rake the tip
+               hs((0, 1, 0.12), -0.024 + 0.012)], 0.002)
+    b = Sub(b, Box(v(0, 0.026, -0.18), (0.004, 0.012, 0.05), 0, rot_xyz(0.35, 0, 0)), 0.001)  # swept spine
+    edge = Inter([Offset(b, 0.0003), hs((0, -1, 0), 0.013)], 0)
+    guard = Box(v(0, 0.0, -0.03), (0.007, 0.026, 0.005), 0.003)
+    handle = Capsule(v(0, 0.0, -0.025), v(0, 0.0, 0.08), 0.0125)
+    for i in range(4):
+        handle = Sub(handle, Torus(v(0, 0, 0.0 + i * 0.018), (0, 0, 1), 0.013, 0.0022), 0.001)
+    pommel = Sphere(v(0, 0.0, 0.085), 0.0135)
+    # a fist round the handle
+    fingers = []
+    for i, z in enumerate((-0.012, 0.008, 0.028, 0.046)):
+        r0 = 0.0102 - 0.0006 * i
+        fingers.append(finger(v(0.026, 0.02, z), v(0.022, -0.018, z), v(-0.008, -0.02, z), r0, r0 * 0.85))
+    palm = Ellipsoid(v(0.026, 0.0, 0.018), (0.016, 0.034, 0.045))
+    thumb = finger(v(0.016, 0.026, 0.05), v(-0.006, 0.02, 0.02), v(-0.014, 0.008, -0.004), 0.012, 0.0095)
+    fist = Union([palm, *fingers, thumb], 0.008)
+    # the left hand rests as a loose fist at the support point
+    lf = Union([Ellipsoid(v(-0.05, -0.08, 0.1), (0.03, 0.035, 0.045)), *[finger(v(-0.03, -0.06 - 0.016 * i, 0.08), v(-0.02, -0.065 - 0.016 * i, 0.05), v(-0.04, -0.07 - 0.016 * i, 0.04), 0.0098, 0.0082) for i in range(3)]], 0.008)
+    cuffs = Union([Capsule(v(0.03, 0.0, 0.08), v(0.035, -0.01, 0.15), 0.034), Capsule(v(-0.055, -0.085, 0.15), v(-0.06, -0.1, 0.2), 0.034)], 0.004)
+    L = [Layer("blade", b, "metal", painter(GRAPHITE, 0.3, 0.02, 30, 0.12, 0.3, wear=0.5, wear_col=0x9AA0A8)),
+         Layer("edge", edge, "emissive", glow_paint(0x46E0FF)),
+         Layer("guard", Union([guard, pommel], 0.002), "metal", painter(STEEL, 0.42, 0.02, 30, 0.12, 0.3, wear=0.4)),
+         Layer("handle", handle, "rubber", painter(CREAM, 0.6, 0.02, 25, 0.1, 0.35, wear=0.2))]
+    return L + glove_layers(fist, lf, cuffs)
+
+
+def make_long(name, fn, hands, lo, hi, faces=130000):
+    def mk():
+        right, left, cuffs = hands()
+        return Prop(name, fn() + glove_layers(right, left, cuffs), lo, hi, 0.0008, faces)
+    return mk
+
+
 PROPS = {"sting": make_sting, "halberd": make_halberd, "vesper": make_vesper, "breaker": make_breaker, "longshot": make_longshot, "mason": make_mason,
-         "mistral": make_mistral, "thresher": make_thresher, "needle": make_needle, "rumble": make_rumble}
+         "mistral": make_mistral, "thresher": make_thresher, "needle": make_needle, "rumble": make_rumble,
+         "talon": make_sidearm("talon", talon, -0.2), "wasp": make_sidearm("wasp", wasp, -0.23), "whisper": make_sidearm("whisper", whisper, -0.31),
+         "brawler": make_sidearm("brawler", brawler, -0.25), "pinch": make_sidearm("pinch", pinch, -0.22),
+         "hornet": make_long("hornet", hornet, lambda: pump_hands(-0.21, 0.02), (-0.1, -0.16, -0.4), (0.1, 0.14, 0.22)),
+         "sentry": make_long("sentry", lambda: marksman(False), rifle_hands, (-0.1, -0.16, -0.75), (0.1, 0.16, 0.31)),
+         "lancer": make_long("lancer", lambda: marksman(True), rifle_hands, (-0.1, -0.16, -0.75), (0.1, 0.16, 0.31)),
+         "vulture": make_long("vulture", vulture, lambda: pump_hands(-0.4, 0.008), (-0.1, -0.16, -0.89), (0.1, 0.17, 0.33), 150000),
+         "torrent": make_long("torrent", torrent, lambda: pump_hands(-0.38, 0.0), (-0.1, -0.16, -0.89), (0.1, 0.16, 0.31), 150000),
+         "blade": lambda: Prop("blade", blade(), (-0.11, -0.16, -0.23), (0.08, 0.06, 0.22), 0.0006, 70000)}
 
 
 def build_prop(prop, out_path):
