@@ -435,8 +435,9 @@ def regions(J, head_lo=-0.13, head_y=1.555, hands=True, base_h=0.0045):
             wr = J["hand." + L]
             lo = np.array([min(wr[0] - s * 0.04, wr[0] + s * 0.24), wr[1] - 0.06, wr[2] - 0.075], F)
             hi = np.array([max(wr[0] - s * 0.04, wr[0] + s * 0.24), wr[1] + 0.05, wr[2] + 0.09], F)
-            r.append((lo, hi, 0.0022, 5000))
-    r.append((None, None, base_h, 46000))
+            r.append((lo, hi, 0.0022, 3500))
+    # the body is seen at distance: fewer triangles here buy the head's
+    r.append((None, None, base_h, 28000))
     return r
 
 
@@ -885,7 +886,7 @@ def juniper(J):
 
 
 def wren(J):
-    body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0x8A4A3E, seed=41)
+    body, head, L = standard(J, True, dict(jaw=0.9, chin=0.92, nose=0.88, eye=1.1, cheek=1.12), 0xA9714E, 0x141012, 0x3A2418, "bun", 0x141012, 0x3A2A24, build=0.94, lip=0xA65448, seed=41)
     yel, navy = 0xF2C230, 0x22304A
     hoodie = jacket(body, 0.016, 0.94, 0.66, 0.01, 0.0024)
     L.append(Layer("hoodie", hoodie, "cloth", painter(yel, 0.9, 0.03, 12, 0.14, 0.45, seams=[((1, 0, 0), 0.24), ((-1, 0, 0), 0.24)], stitch=True)))

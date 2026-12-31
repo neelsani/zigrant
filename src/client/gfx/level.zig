@@ -420,8 +420,16 @@ fn buildSignage(b: *Builder) void {
             // chevron: two slanted bars
             const glow: Surface = .{ .color = accent, .material = .emissive };
             const k = sgn;
-            b.quad(.{ V(k * 0.02, -0.12, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.06, 0.0, 0.021), V(k * -0.02, -0.12, 0.021) }, .{ .z = 1 }, glow, 0);
-            b.quad(.{ V(k * 0.06, 0.0, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.02, 0.12, 0.021), V(k * -0.02, 0.12, 0.021) }, .{ .z = 1 }, glow, 0);
+            // tan x up points into the wall, so a quad faces out only when
+            // its corners turn clockwise in (tan, up): mirroring by k flips
+            // that, so the order follows k
+            const bars = [2][4]Vec3{
+                .{ V(k * 0.02, -0.12, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.06, 0.0, 0.021), V(k * -0.02, -0.12, 0.021) },
+                .{ V(k * 0.06, 0.0, 0.021), V(k * 0.1, 0.0, 0.021), V(k * 0.02, 0.12, 0.021), V(k * -0.02, 0.12, 0.021) },
+            };
+            for (bars) |q| {
+                if (k > 0) b.quad(.{ q[3], q[2], q[1], q[0] }, .{ .z = 1 }, glow, 0) else b.quad(q, .{ .z = 1 }, glow, 0);
+            }
             // a site letter band: a short bar in the accent beside it
             b.box(V(-k * 0.34, -0.03, 0.02), V(-k * 0.14, 0.03, 0.024), glow, null, 0, .{ .bottom = false });
             b.xf = m.Mat4.identity;
