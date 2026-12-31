@@ -280,6 +280,7 @@ pub fn build(map: *const mapmod.Map) Level {
     buildSiteInlays(&b);
     buildSignage(&b);
     buildCables(&b);
+    buildSpawnMarks(&b);
     buildFacades(&b);
     buildGates(&b);
 
@@ -533,6 +534,91 @@ fn buildSignage(b: *Builder) void {
             b.xf = m.Mat4.identity;
         }
     };
+}
+
+/// 5x7 stencil glyphs for the spawn walls, top row first, bit 4 = left
+const Glyph = [7]u5;
+fn glyph(ch: u8) Glyph {
+    return switch (ch) {
+        'A' => .{ 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
+        'T' => .{ 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 },
+        'K' => .{ 0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001 },
+        'D' => .{ 0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110 },
+        'E' => .{ 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111 },
+        'F' => .{ 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000 },
+        '0' => .{ 0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110 },
+        '1' => .{ 0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
+        '2' => .{ 0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111 },
+        else => @splat(0),
+    };
+}
+
+/// Stencil text in the current wall frame (x along the wall, y up, z out),
+/// centred on x = 0, bottom at y0; px is one glyph cell.
+fn stencil(b: *Builder, text: []const u8, y0: f32, px: f32, z: f32, s: Surface) void {
+    const adv: f32 = 6 * px;
+    const width = adv * @as(f32, @floatFromInt(text.len)) - px;
+    for (text, 0..) |ch, i| {
+        const g = glyph(ch);
+        // right-handed wall frame: +x is the viewer's right
+        const gx = -width * 0.5 + adv * @as(f32, @floatFromInt(i));
+        for (g, 0..) |bits, r| {
+            const y = y0 + px * @as(f32, @floatFromInt(6 - r));
+            var c: u3 = 0;
+            while (c < 5) {
+                if ((bits >> (4 - c)) & 1 == 0) {
+                    c += 1;
+                    continue;
+                }
+                var e = c;
+                while (e < 5 and (bits >> (4 - e)) & 1 == 1) e += 1;
+                const x_lo = gx + px * @as(f32, @floatFromInt(c));
+                const x_hi = gx + px * @as(f32, @floatFromInt(e));
+                b.box(V(x_lo, y, z), V(x_hi, y + px, z + 0.004), s, null, 0, .{ .bottom = false });
+                if (e >= 5) break;
+                c = @intCast(e);
+            }
+        }
+    }
+}
+
+/// Each spawn's back wall: a broad painted team band carrying a stencilled
+/// call sign, so a player knows at a glance which side they are on.
+fn buildSpawnMarks(b: *Builder) void {
+    const Mark = struct { z: f32, n: f32, text: []const u8, band: [3]f32 };
+    const marks = [_]Mark{
+        // attackers: back wall south of row 34, faces -z
+        .{ .z = 34, .n = -1, .text = "ATK 01", .band = hex(0x8A3A26) },
+        // defenders: back wall north of row 1, faces +z
+        .{ .z = -34, .n = 1, .text = "DEF 02", .band = hex(0x23506A) },
+    };
+    const paint: Surface = .{ .color = hex(0xE6E2DA), .material = .painted, .roughness = 0.75 };
+    const dark: Surface = .{ .color = hex(0x1B1C1F), .material = .painted, .roughness = 0.6 };
+    for (marks) |mk| {
+        const n = V(0, 0, mk.n);
+        // right-handed (tan x up = n), so boxes face out of the wall
+        const tan = V(n.z, 0, -n.x);
+        b.xf = m.Mat4.basis(tan, .up, n, V(0, 0, mk.z));
+        const band: Surface = .{ .color = mk.band, .material = .painted, .roughness = 0.8 };
+        // a sign box on the wall: the band, with dark frame rails above and below
+        b.box(V(-7, 3.5, 0), V(7, 4.7, 0.1), band, null, 0.5, .{ .bottom = false });
+        b.box(V(-7.02, 4.7, 0), V(7.02, 4.78, 0.11), dark, null, 0, .{ .bottom = false });
+        b.box(V(-7.02, 3.42, 0), V(7.02, 3.5, 0.11), dark, null, 0, .{ .bottom = false });
+        // hazard ends: slanted stripes in paint
+        for ([_]f32{ -1, 1 }) |side| {
+            var k: f32 = 0;
+            while (k < 4) : (k += 1) {
+                const x0 = side * (6.9 - k * 0.42);
+                const q = [4]Vec3{ V(x0, 3.5, 0.102), V(x0 - side * 0.2, 3.5, 0.102), V(x0 - side * 0.2 + 0.38, 4.7, 0.102), V(x0 + 0.38, 4.7, 0.102) };
+                // counter-clockwise in (x, y) faces +z
+                var area: f32 = 0;
+                for (0..4) |e| area += q[e].x * q[(e + 1) % 4].y - q[(e + 1) % 4].x * q[e].y;
+                if (area > 0) b.quad(q, .{ .z = 1 }, paint, 0) else b.quad(.{ q[3], q[2], q[1], q[0] }, .{ .z = 1 }, paint, 0);
+            }
+        }
+        stencil(b, mk.text, 3.68, 0.12, 0.1, paint);
+        b.xf = m.Mat4.identity;
+    }
 }
 
 fn isOuter(col: i32, row: i32) bool {
