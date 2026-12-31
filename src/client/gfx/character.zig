@@ -26,6 +26,7 @@ pub const Rig = struct {
     a_cidle: usize,
     a_cfwd: usize,
     a_air: usize,
+    a_land: usize,
     a_death: usize,
     a_aim_mid: usize,
     a_aim_up: usize,
@@ -86,6 +87,7 @@ pub const Rig = struct {
             .a_cidle = try A.anim(&model, "Crouch_Idle_Loop"),
             .a_cfwd = try A.anim(&model, "Crouch_Fwd_Loop"),
             .a_air = try A.anim(&model, "Jump_Loop"),
+            .a_land = try A.anim(&model, "Jump_Land"),
             .a_death = try A.anim(&model, "Death01"),
             .a_aim_mid = try A.anim(&model, "Pistol_Aim_Neutral"),
             .a_aim_up = try A.anim(&model, "Pistol_Aim_Up"),
@@ -153,6 +155,11 @@ pub const State = struct {
     lvel: Vec3 = .zero,
     hip_yaw: f32 = 0,
     air: f32 = 0,
+    /// time in the air so far, and the landing reaction (1 at touchdown,
+    /// fading over ~0.35 s, scaled by how long the fall was)
+    air_time: f32 = 0,
+    land: f32 = 0,
+    land_w: f32 = 0,
     crouch: f32 = 0,
     death: f32 = 0,
     reload: f32 = 0,
@@ -192,6 +199,16 @@ pub fn update(st: *State, a: *const game.Agent, dt: f32) void {
     const cycle_len = 1.25 + 0.95 * m.clamp((st.speed - 1.5) / 4.5, 0, 1);
     if (a.on_ground) st.phase = @mod(st.phase + st.speed * dt / cycle_len, 1.0);
     st.air = m.approach(st.air, if (a.on_ground) 0 else 1, dt * 6);
+    if (!a.on_ground) {
+        st.air_time += dt;
+    } else {
+        if (st.air_time > 0.25) {
+            st.land = 1;
+            st.land_w = m.clamp((st.air_time - 0.25) / 0.5, 0.3, 1) * 0.6;
+        }
+        st.air_time = 0;
+    }
+    st.land = @max(st.land - dt / 0.35, 0);
     st.crouch = m.approach(st.crouch, a.crouch, dt * 8);
     if (a.alive) {
         st.death = 0;
@@ -356,6 +373,7 @@ pub fn build(
         p.blendFrom(&cp, st.crouch, n);
     }
     blendAnim(p, rig, rig.a_air, @mod(st.time, 1), true, st.air);
+    if (st.land > 0) blendAnim(p, rig, rig.a_land, 1 - st.land, false, st.land * st.land_w);
 
     // ---- upper body aim layer (pitch blend), reload overrides
     const alive = a.alive;
